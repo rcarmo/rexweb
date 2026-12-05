@@ -1,11 +1,15 @@
 # Changelog
 
-## 0.2.1 — 2026-12-05
+## 0.2.2 — 2026-12-05
 
 - Request a foreground-app redraw when truncated terminal history is replayed, fixing partially restored `btop` panes without restarting their processes.
 - Added tab renaming through the command menu and double-clicking the active tab.
 - Clear stale bell indicators when focusing or returning to a pane.
 - Fixed Firefox modifier-click link activation by updating ghostty-web to open built-in URL and OSC 8 links within the native click task.
+
+## 0.2.1 — unreleased
+
+- Tagged release candidate; CI caught interference between the new bell test's output and fixed-row selection checks. Superseded by 0.2.2 without moving the tag.
 
 ## 0.2.0 — 2026-12-05
 
