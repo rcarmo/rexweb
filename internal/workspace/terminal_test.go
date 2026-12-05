@@ -5,6 +5,32 @@ import (
 	"testing"
 )
 
+func TestTerminalModesAcrossPTYReads(t *testing.T) {
+	for _, step := range []int{1, 2, 3, 4, 5, 6, 7, 8, 17, 256} {
+		var m terminalModes
+		feed := func(text string) {
+			data := []byte(text)
+			for len(data) != 0 {
+				n := min(step, len(data))
+				m.update(data[:n])
+				data = data[n:]
+			}
+		}
+		feed("text\x1b[?1l\x1b[?1004l\x1b[?2004l\x1b[?1h\x1b[?1004h\x1b[?2004h")
+		if !m.cursor || !m.paste || !m.focus {
+			t.Fatalf("chunk size %d: did not recognize mode set sequences: %+v", step, m)
+		}
+		feed("\x1b[?20040l\x1b[?10l\x1b[?10040l")
+		if !m.cursor || !m.paste || !m.focus {
+			t.Fatalf("chunk size %d: changed mode on an unrelated sequence: %+v", step, m)
+		}
+		feed("\x1b[?1l\x1b[?2004l\x1b[?1004l")
+		if m.cursor || m.paste || m.focus {
+			t.Fatalf("chunk size %d: did not recognize mode reset sequences: %+v", step, m)
+		}
+	}
+}
+
 func TestReplayAfterHistoryWrap(t *testing.T) {
 	p := &pane{history: make([]byte, historyBytes)}
 	for i := range 33 {
@@ -28,7 +54,7 @@ func TestReplayAfterHistoryWrap(t *testing.T) {
 func TestSlowViewerCanResume(t *testing.T) {
 	p := &pane{history: make([]byte, historyBytes)}
 	p.publish([]byte("before"))
-	first, err := p.attach(-1)
+	first, err := p.attachFor(-1, "native")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +69,7 @@ func TestSlowViewerCanResume(t *testing.T) {
 		count += len(data.output)
 	}
 	p.detach(first)
-	second, err := p.attach(6 + int64(count))
+	second, err := p.attachFor(6+int64(count), "native")
 	if err != nil {
 		t.Fatal(err)
 	}

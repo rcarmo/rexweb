@@ -56,33 +56,68 @@ func (s *Store) Handler() http.Handler {
 	return mux
 }
 
-func (s *Store) list(w http.ResponseWriter, _ *http.Request) {
-	s.mu.Lock()
-	list := make([]fields, 0, len(s.sessions))
-	for _, item := range s.sessions {
-		list = append(list, fields{"session_id": item.ID, "label": item.Label})
+type browserWorkspace struct {
+	Sessions []fields `json:"sessions"`
+	View     fields   `json:"view"`
+}
+
+func (s *Store) browserWorkspaceLocked(selected string) (browserWorkspace, []*pane) {
+	item := s.find(selected)
+	if item == nil && len(s.sessions) != 0 {
+		item = s.sessions[0]
 	}
+	view, panes := s.browserViewLocked(item)
+	return browserWorkspace{Sessions: s.summariesLocked(), View: view}, panes
+}
+
+func (s *Store) browserViewLocked(item *session) (fields, []*pane) {
+	if item == nil {
+		return nil, nil
+	}
+	panes := make([]*pane, 0, len(item.panes))
+	for _, p := range item.panes {
+		panes = append(panes, p)
+	}
+	return item.view(s.hostID), panes
+}
+
+// Collect terminal metadata after releasing Store.mu. VT parsing or capture in
+// one pane must not hold up unrelated session actions or new attachments.
+func addBrowserMetadata(view fields, panes []*pane) {
+	if view == nil {
+		return
+	}
+	metadata := make(fields, len(panes))
+	for _, p := range panes {
+		metadata[p.id] = p.metadataSummary()
+	}
+	view["terminal_metadata"] = metadata
+}
+
+func (s *Store) list(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	s.mu.Lock()
+	if !query.Has("session") {
+		list := s.summariesLocked()
+		s.mu.Unlock()
+		respond(w, fields{"sessions": list}, nil)
+		return
+	}
+	snapshot, panes := s.browserWorkspaceLocked(query.Get("session"))
 	s.mu.Unlock()
-	respond(w, fields{"sessions": list}, nil)
+	addBrowserMetadata(snapshot.View, panes)
+	respond(w, snapshot, nil)
 }
 
 func (s *Store) view(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	item := s.find(r.URL.Query().Get("session"))
-	var result fields
-	if item != nil {
-		result = item.view(s.hostID)
-		metadata := fields{}
-		for id, p := range item.panes {
-			metadata[id] = p.metadataSummary()
-		}
-		result["terminal_metadata"] = metadata
-	}
+	result, panes := s.browserViewLocked(s.find(r.URL.Query().Get("session")))
 	s.mu.Unlock()
 	if result == nil {
 		respond(w, nil, missing("session"))
 		return
 	}
+	addBrowserMetadata(result, panes)
 	respond(w, result, nil)
 }
 
@@ -94,8 +129,22 @@ func (s *Store) action(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, invalid("action"))
 		return
 	}
-	result, err := s.mutate(a)
-	respond(w, result, err)
+	s.mu.Lock()
+	result, err := s.mutateAndNotifyLocked(a)
+	if err != nil {
+		s.mu.Unlock()
+		respond(w, nil, err)
+		return
+	}
+	selected := a.Session
+	if id, ok := result["session_id"].(string); ok {
+		selected = id
+	}
+	snapshot, panes := s.browserWorkspaceLocked(selected)
+	s.mu.Unlock()
+	addBrowserMetadata(snapshot.View, panes)
+	result["workspace"] = snapshot
+	respond(w, result, nil)
 }
 
 func (s *Store) lookupPane(sessionID, blockID string) *pane {
@@ -150,9 +199,14 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 	if writeJSON(ws, "stream", a) != nil {
 		return
 	}
-	if len(a.replay) != 0 && writeBinary(ws, a.replay) != nil {
-		return
+	const frameBytes = 32 << 10
+	for start := 0; start < len(a.replay); start += frameBytes {
+		if writeBinary(ws, a.replay[start:min(start+frameBytes, len(a.replay))]) != nil {
+			return
+		}
 	}
+	offset = a.Offset + int64(len(a.replay))
+	a.replay = nil
 	if a.exited {
 		sendExit(ws)
 		return
@@ -168,6 +222,7 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 		p.readInput(ws, pongs)
 	}()
 
+	var frame [frameBytes]byte
 	for {
 		select {
 		case <-done:
@@ -176,15 +231,21 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 			if writeJSON(ws, "pong", pong) != nil {
 				return
 			}
-		case data, ok := <-a.live:
-			if !ok {
-				if p.ended() {
-					sendExit(ws)
-				}
+		case <-a.wake:
+			n, more, exited, expired := p.readOutput(frame[:], offset)
+			if expired {
+				return // Client resumes or resets from its last consumed offset.
+			}
+			if exited {
+				sendExit(ws)
 				return
 			}
-			if len(data.output) != 0 && writeBinary(ws, data.output) != nil {
+			if n != 0 && writeBinary(ws, frame[:n]) != nil {
 				return
+			}
+			offset += int64(n)
+			if more {
+				wakeViewer(a.wake)
 			}
 		}
 	}

@@ -28,7 +28,8 @@ type pane struct {
 	mu       sync.Mutex
 	history  []byte
 	end      int64
-	updates  chan paneUpdate
+	updates  chan paneUpdate // Native viewers need ordered output and resize events.
+	browser  chan struct{}   // Browser writers pull bytes from history on wakeup.
 	consumer string
 	vt       terminalModes
 	state    *vt.State
@@ -42,12 +43,14 @@ type pane struct {
 }
 
 type attachment struct {
-	Offset int64 `json:"offset"`
-	Reset  bool  `json:"reset"`
-	replay []byte
-	live   chan paneUpdate
-	size   pty.Winsize
-	exited bool
+	Offset     int64    `json:"offset"`
+	Reset      bool     `json:"reset"`
+	MouseModes []uint16 `json:"mouse_modes,omitempty"`
+	replay     []byte
+	live       chan paneUpdate
+	wake       chan struct{}
+	size       pty.Winsize
+	exited     bool
 }
 
 type paneUpdate struct {
@@ -152,6 +155,7 @@ func startPane(sandbox Sandbox, shell string, engine *vt.Engine) (*pane, error) 
 		if p.updates != nil && !p.lagging {
 			close(p.updates)
 		}
+		wakeViewer(p.browser)
 		p.mu.Unlock()
 	}()
 	success = true
@@ -202,6 +206,7 @@ func (p *pane) publish(data []byte) {
 	copy(p.history, data[n:])
 	p.end += int64(len(data))
 	p.vt.update(data)
+	wakeViewer(p.browser)
 	if p.updates != nil && !p.lagging {
 		p.sendUpdate(paneUpdate{output: append([]byte(nil), data...)})
 	}
@@ -234,13 +239,17 @@ func (p *pane) sendUpdate(update paneUpdate) {
 var errPaneAttached = errors.New("pane already has an active terminal connection")
 
 func (p *pane) attach(offset int64) (attachment, error) {
-	return p.attachFor(offset, "")
+	return p.attachViewer(offset, "", true)
 }
 
 func (p *pane) attachFor(offset int64, consumer string) (attachment, error) {
+	return p.attachViewer(offset, consumer, false)
+}
+
+func (p *pane) attachViewer(offset int64, consumer string, browser bool) (attachment, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.updates != nil {
+	if p.updates != nil || p.browser != nil {
 		return attachment{}, errPaneAttached
 	}
 	oldest := max(0, p.end-historyBytes)
@@ -249,20 +258,58 @@ func (p *pane) attachFor(offset int64, consumer string) (attachment, error) {
 		offset = oldest
 	}
 	replay := make([]byte, p.end-offset)
-	n := copy(replay, p.history[int(offset%historyBytes):])
-	copy(replay[n:], p.history)
+	p.copyHistory(replay, offset)
 	a := attachment{Offset: offset, Reset: reset, replay: replay, exited: p.finished, size: p.size}
+	if browser && reset && oldest > 0 && !p.finished && p.state != nil && p.stateErr == nil {
+		// Startup DECSET bytes may have aged out while the app still uses
+		// mouse reporting. Snapshot the state at the end of this replay.
+		a.MouseModes, _ = p.state.MouseModes()
+	}
 	if !p.finished {
-		a.live = make(chan paneUpdate, 32)
-		p.updates, p.consumer = a.live, consumer
+		if browser {
+			a.wake = make(chan struct{}, 1)
+			p.browser = a.wake
+		} else {
+			a.live = make(chan paneUpdate, 32)
+			p.updates, p.consumer = a.live, consumer
+		}
 	}
 	return a, nil
+}
+
+func wakeViewer(wake chan struct{}) {
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
+
+// copyHistory is called under p.mu with a range that is still retained.
+func (p *pane) copyHistory(dst []byte, offset int64) {
+	n := copy(dst, p.history[int(offset%historyBytes):])
+	copy(dst[n:], p.history)
+}
+
+// readOutput copies a bounded frame before releasing the lock. The writer
+// must not hold p.mu during a socket write or a slow viewer could stall the PTY.
+func (p *pane) readOutput(dst []byte, offset int64) (n int, more, exited, expired bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if offset < max(0, p.end-historyBytes) {
+		return 0, false, false, true
+	}
+	n = int(min(int64(len(dst)), p.end-offset))
+	p.copyHistory(dst[:n], offset)
+	return n, offset+int64(n) < p.end || p.finished, n == 0 && p.finished, false
 }
 
 func (p *pane) detach(a attachment) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.updates == a.live {
+	if a.wake != nil && p.browser == a.wake {
+		p.browser = nil
+	}
+	if a.live != nil && p.updates == a.live {
 		p.updates, p.consumer = nil, ""
 		p.lagging = false
 	}
@@ -320,7 +367,7 @@ func (p *pane) currentSize() pty.Winsize {
 func (p *pane) canControl(id string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.updates == nil || p.consumer == id
+	return p.browser == nil && (p.updates == nil || p.consumer == id)
 }
 
 func (p *pane) close() {

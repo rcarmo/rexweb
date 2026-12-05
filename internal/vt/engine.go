@@ -482,6 +482,49 @@ func (s *State) Feed(data []byte) ([]byte, error) {
 	}
 	return append([]byte(nil), s.replies...), s.callbackErr
 }
+
+// MouseModes returns the enabled DEC modes used by the browser mouse encoder.
+// It is queried only when a browser must rebuild from truncated history.
+func (s *State) MouseModes() ([]uint16, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, errors.New("VT terminal closed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	const config = "GhosttyTerminalModeConfig"
+	selector, err := s.abi.value("GhosttyTerminalData", "MODE")
+	if err != nil {
+		return nil, err
+	}
+	mode, err := s.abi.field(config, "mode")
+	if err != nil {
+		return nil, err
+	}
+	value, err := s.abi.field(config, "value")
+	if err != nil {
+		return nil, err
+	}
+	ptr, err := s.alloc(ctx, s.abi.Types[config].Size)
+	if err != nil {
+		return nil, err
+	}
+	defer s.free(ctx, ptr, s.abi.Types[config].Size)
+	mem := s.module.Memory()
+	var enabled []uint16
+	for _, number := range [...]uint16{9, 1000, 1002, 1003, 1006} {
+		mem.WriteUint16Le(ptr+mode.Offset, number) // Bit 15 is clear for DEC modes.
+		if err := s.result(ctx, "ghostty_terminal_get", uint64(s.terminal), selector, uint64(ptr)); err != nil {
+			return nil, err
+		}
+		if on, _ := mem.ReadByte(ptr + value.Offset); on != 0 {
+			enabled = append(enabled, number)
+		}
+	}
+	return enabled, nil
+}
+
 func (s *State) Resize(cols, rows, cellWidth, cellHeight uint32) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

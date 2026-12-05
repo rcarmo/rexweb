@@ -33,7 +33,7 @@ export async function checkReplay(page: Page, origin: string) {
             socket.send(
               JSON.stringify([
                 "stdin",
-                "i=0; while [ $i -lt 60 ]; do head -c 10000 /dev/zero | tr '\\000' R; sleep 0.01; i=$((i+1)); done; printf '\\nREPLAY-%s\\n' END\r",
+                "printf '\\033[?1002h\\033[?1006h'; i=0; while [ $i -lt 60 ]; do head -c 10000 /dev/zero | tr '\\000' R; sleep 0.01; i=$((i+1)); done; printf '\\nREPLAY-%s\\n' END\r",
               ]),
             );
         } else {
@@ -82,10 +82,20 @@ export async function checkReplay(page: Page, origin: string) {
             super.addEventListener("message", (event) => {
               if (typeof event.data === "string") {
                 const [kind, payload] = JSON.parse(event.data);
-                if (kind === "stream") this.record.start = payload.offset;
+                if (kind === "stream") {
+                  this.record.start = payload.offset;
+                  this.record.mouseModes = payload.mouse_modes;
+                }
               } else if (event.data instanceof ArrayBuffer)
                 this.record.bytes += event.data.byteLength;
             });
+          }
+          send(data: any): void {
+            if (this.record && typeof data === "string") {
+              const [kind, value] = JSON.parse(data);
+              if (kind === "stdin") this.record.stdin = (this.record.stdin ?? "") + value;
+            }
+            super.send(data);
           }
           addEventListener(type: any, listener: any, options?: any): void {
             if (type !== "message" || !this.record) {
@@ -98,7 +108,7 @@ export async function checkReplay(page: Page, origin: string) {
                 const interrupt =
                   !interrupted &&
                   event.data instanceof ArrayBuffer &&
-                  event.data.byteLength > 65536;
+                  this.record.bytes >= 65536;
                 const descriptor = Object.getOwnPropertyDescriptor(
                   performance,
                   "now",
@@ -168,9 +178,17 @@ export async function checkReplay(page: Page, origin: string) {
       records.some((record: any) => record.enabledInsideReadyHandler === true)
     )
       throw new Error("Input became ready before the parser barrier");
-    console.log(
-      "Replay browser check passed: disconnect during yielded parsing resumes at the fully consumed byte offset.",
-    );
+    if (firstRecord.start <= 0 || !firstRecord.mouseModes?.includes(1002) || !firstRecord.mouseModes?.includes(1006))
+      throw new Error("Truncated replay did not seed the application's active mouse modes");
+    const canvas = await page.locator(".webterm-terminal canvas").first().boundingBox();
+    if (!canvas) throw new Error("No canvas for the replay mouse check");
+    await page.mouse.click(canvas.x + 15, canvas.y + 12);
+    await page.mouse.wheel(0, 100);
+    await page.waitForFunction(() => {
+      const stdin = (window as any).__replayRecords.at(-1)?.stdin ?? "";
+      return /\x1b\[<0;\d+;\d+M/.test(stdin) && /\x1b\[<0;\d+;\d+m/.test(stdin) && /\x1b\[<65;\d+;\d+M/.test(stdin);
+    });
+    console.log("Replay browser check passed: consumed-byte resume and SGR mouse input after truncated history.");
   } finally {
     await fetch(origin + "/api/action", {
       method: "POST",

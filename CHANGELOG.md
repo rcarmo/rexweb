@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 — 2026-12-05
+
+- Workspace actions render from their server response instead of waiting for two follow-up requests. Background refresh fetches the session list and selected layout together.
+- Browser terminal streams batch output from retained history, so bursts of small PTY reads do not prematurely disconnect slow viewers. Reduced per-read work for terminal-mode detection.
+- Fixed mouse selection drifting toward the bottom of a pane. Inactive pane cursors no longer blink.
+- Restored mouse reporting for running terminal apps such as `btop` when a refresh or tab switch rebuilds the browser terminal from truncated history.
+
 ## 0.1.1 — 2026-11-23
 
 - Added `-base-path` for serving the browser client under a reverse proxy URL prefix.

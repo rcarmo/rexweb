@@ -153,6 +153,10 @@ type action struct {
 func (s *Store) mutate(a action) (fields, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.mutateAndNotifyLocked(a)
+}
+
+func (s *Store) mutateAndNotifyLocked(a action) (fields, error) {
 	if a.Op == "ensure-default" {
 		if len(s.sessions) > 0 {
 			return s.sessions[0].summary(), nil

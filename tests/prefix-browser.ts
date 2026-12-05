@@ -21,9 +21,26 @@ try{
  page.on('websocket',ws=>sockets.push(new URL(ws.url()).pathname));
  await page.goto(origin+'/terminal/');await page.locator('.webterm-terminal.-connected').waitFor();
  assert.equal(await page.locator('base').getAttribute('href'),'/terminal/');
- await page.getByRole('button',{name:'New tab',exact:true}).click();
- await page.waitForFunction(()=>document.querySelectorAll('.window-tab').length===2);
+ // Hold a pre-mutation poll so its old layout arrives after the action.
+ let releasePoll!:()=>void,pollCaptured!:()=>void;
+ const release=new Promise<void>(resolve=>{releasePoll=resolve;});
+ const captured=new Promise<void>(resolve=>{pollCaptured=resolve;});
+ await page.route('**/api/sessions?*',async route=>{
+  const response=await route.fetch();pollCaptured();await release;
+  await route.fulfill({response});
+ },{times:1});
+ await Promise.race([captured,Bun.sleep(5000).then(()=>{throw new Error('workspace poll not observed');})]);
+ const beforeAction=requests.length;
+ const stalePoll=page.waitForResponse(response=>new URL(response.url()).pathname==='/terminal/api/sessions');
+ try{
+  await page.getByRole('button',{name:'New tab',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('.window-tab').length===2);
+  assert.deepEqual(requests.slice(beforeAction).filter(path=>/\/api\/(action|session|sessions)$/.test(path)),['/terminal/api/action']);
+ }finally{releasePoll();}
+ await (await stalePoll).finished();
  await page.locator('.webterm-terminal.-connected').waitFor();
+ assert.equal(await page.locator('.window-tab').count(),2,'late poll replaced the mutation snapshot');
+ assert(!requests.includes('/terminal/api/session'),'workspace still requests a separate view');
  await page.evaluate(()=>document.fonts.ready);
  assert(requests.includes('/terminal/static/js/ghostty-vt.wasm'),'WASM did not load below prefix');
  assert(requests.includes('/terminal/api/action'),'mutation did not use prefix');

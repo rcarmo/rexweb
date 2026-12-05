@@ -14,8 +14,12 @@ export async function checkRenderer(page: Page) {
     hostname: "127.0.0.1", port: 0,
     fetch(request) {
       const path = new URL(request.url).pathname;
+      if (path === "/monospace.css") return new Response(Bun.file("web/assets/monospace.css"), {
+        headers: { "Content-Type": "text/css" },
+      });
       if (path === "/") return new Response(`<!doctype html>
-        <div id="host" style="width:640px;height:340px"></div>
+        <link rel="stylesheet" href="/monospace.css">
+        <div id="host" class="webterm-terminal" style="width:640px;height:340px"></div>
         <script type="module">
           import { Ghostty, Terminal } from '/ghostty-web.js';
           const ghostty = await Ghostty.load('/ghostty-vt.wasm');
@@ -43,6 +47,21 @@ export async function checkRenderer(page: Page) {
   try {
     await page.goto(`http://127.0.0.1:${host.port}`);
     await page.waitForFunction(() => (window as any).rendererReady);
+    await settle();
+    await write("\x1b[7;1HSEVENTH\x1b[8;1HEIGHTH");
+    await settle();
+    const grid = await page.evaluate(() => {
+      const term = (window as any).rendererTerm;
+      const { width, height } = term.renderer.getMetrics();
+      const rect = term.renderer.getCanvas().getBoundingClientRect();
+      return { x: rect.left + width * 2.5, y: rect.top + rect.height * 7.5 / term.rows,
+        heightError: Math.abs(rect.height - height * term.rows) };
+    });
+    assert(grid.heightError < 0.05, "flex layout stretched the terminal grid away from its hit-test metrics");
+    await page.mouse.dblclick(grid.x, grid.y);
+    assert(await page.evaluate(() => (window as any).rendererTerm.getSelection()) === "EIGHTH",
+      "double-click selected the wrong row near the bottom of the canvas");
+    await page.evaluate(() => (window as any).rendererTerm.clearSelection());
     await settle();
     let before = await bitmap();
     await write("\x1b[?2026h\x1b[2J\x1b[HHELD FRAME");

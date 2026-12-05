@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/png"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -25,6 +26,32 @@ func testEngine(t *testing.T) *Engine {
 	t.Cleanup(engine.Close)
 	return engine
 }
+func TestMouseModes(t *testing.T) {
+	state, err := testEngine(t).NewTerminal(context.Background(), 40, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	for _, step := range []struct {
+		input string
+		want  []uint16
+	}{
+		{"", nil},
+		{"\x1b[?1002h\x1b[?1015h\x1b[?1006h", []uint16{1002, 1006}},
+		{"\x1b[?1006l", []uint16{1002}},
+		{"\x1b[?1002l", nil},
+		{"\x1b[?1003;1006h", []uint16{1003, 1006}},
+		{"\x1bc", nil},
+	} {
+		if _, err := state.Feed([]byte(step.input)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := state.MouseModes(); err != nil || !slices.Equal(got, step.want) {
+			t.Fatalf("after %q: mouse modes %v, want %v; err=%v", step.input, got, step.want, err)
+		}
+	}
+}
+
 func TestHeadlessCapture(t *testing.T) {
 	engine := testEngine(t)
 	state, err := engine.NewTerminal(context.Background(), 40, 5)

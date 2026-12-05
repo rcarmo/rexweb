@@ -658,7 +658,7 @@ class WebTerminal {
       renderer: config.renderer,
       bidi: config.bidi,
       scrollback: config.scrollback ?? defaultScrollback,
-      cursorBlink: true,
+      cursorBlink: config.autofocus ?? true,
       cursorStyle: "block",
       theme: themeToUse,
       ghostty,
@@ -1200,12 +1200,18 @@ class WebTerminal {
     const [kind, payload] = JSON.parse(data) as [string, unknown];
     switch (kind) {
       case "stream": {
-        const stream = payload as { offset: number; reset: boolean };
+        const stream = payload as { offset: number; reset: boolean; mouse_modes?: number[] };
         this.streamEpoch++;
         this.ready = false;
         if (stream.reset && this.streamOffset !== undefined)
           this.terminal.reset();
         this.streamOffset = stream.offset;
+        // Seed reporting before truncated replay. Replayed mode changes
+        // still take effect in order, and a partial VT sequence at the end
+        // of replay runs into live bytes without a synthetic write in between.
+        if (stream.reset && stream.mouse_modes?.length) {
+          this.terminal.write(`\x1b[?${stream.mouse_modes.join(";")}h`);
+        }
         break;
       }
       case "ready": {
@@ -1529,6 +1535,13 @@ class WebTerminal {
     this.mobileKeyboard = undefined;
     this.fitAddon.dispose();
     this.terminal.dispose();
+  }
+
+  /** The workspace controls which pane's cursor blinks, independently of DOM focus. */
+  setCursorBlink(enabled: boolean): void {
+    if (!this.disposed && this.terminal.options.cursorBlink !== enabled) {
+      this.terminal.options.cursorBlink = enabled;
+    }
   }
 
   /** Restore focus after workspace navigation or a dialog closes. */

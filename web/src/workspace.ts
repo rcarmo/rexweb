@@ -31,6 +31,11 @@ interface View extends Session {
   windows: WorkspaceWindow[] | null;
 }
 
+interface WorkspaceSnapshot {
+  sessions: Session[];
+  view: View | null;
+}
+
 const sessionLabel = document.querySelector<HTMLElement>("#session-label")!;
 const windows = document.querySelector<HTMLElement>("#windows")!;
 const workspace = document.querySelector<HTMLElement>("#workspace")!;
@@ -60,7 +65,8 @@ function chooseRenderer(renderer: 'canvas' | 'webgpu') {
 let sessionId = new URLSearchParams(location.search).get("session") ?? "";
 let view: View | undefined;
 let activeWindow: WorkspaceWindow | undefined;
-let loading = false;
+let workspaceGeneration = 0;
+let pollingGeneration: number | undefined;
 let acting = false;
 let dragging = false;
 let sessionList: Session[] = [];
@@ -222,6 +228,7 @@ function updateMetadata(next:View) {
 
 function selectSession(id: string) {
   if (id === sessionId) return;
+  workspaceGeneration++;
   sessionId = id;
   view = undefined;
   render();
@@ -231,48 +238,48 @@ function selectSession(id: string) {
   history.replaceState(null, "", url);
 }
 
+function applyWorkspace({ sessions, view: next }: WorkspaceSnapshot) {
+  selectSession(next?.session_id ?? "");
+  sessionList = sessions;
+  sessionLabel.textContent = next?.label || "Sessions";
+  if (next && (!view || next.revision > view.revision)) {
+    view = next;
+    render();
+  }
+  if (next) updateMetadata(next);
+  status.textContent = next ? "" : "Create or select a session.";
+}
+
 async function refresh() {
-  if (loading || acting || dragging) return;
-  loading = true;
+  const generation = workspaceGeneration;
+  if (pollingGeneration === generation || acting || dragging) return;
+  pollingGeneration = generation;
   try {
-    const { sessions: available } = await api<{ sessions: Session[] | null }>("/api/sessions");
-    const list = available ?? [];
-    if (!list.some((entry) => entry.session_id === sessionId)) {
-      selectSession(list[0]?.session_id ?? "");
-    }
-    sessionList = list;
-    sessionLabel.textContent = list.find((entry) => entry.session_id === sessionId)?.label || "Sessions";
-    const id = sessionId;
-    if (id) {
-      const next = await api<View>(`/api/session?${new URLSearchParams({ session: id })}`);
-      if (!dragging && id === sessionId && (!view || next.revision > view.revision)) {
-        view = next;
-        render();
-      }
-      updateMetadata(next);
-    }
-    status.textContent = id ? "" : "Create or select a session.";
+    const snapshot = await api<WorkspaceSnapshot>(`/api/sessions?${new URLSearchParams({ session: sessionId })}`);
+    if (generation === workspaceGeneration && !dragging) applyWorkspace(snapshot);
   } catch (error) {
-    status.textContent = String(error);
+    if (generation === workspaceGeneration) status.textContent = String(error);
   } finally {
-    loading = false;
+    if (pollingGeneration === generation) pollingGeneration = undefined;
   }
 }
 
 async function act(op: string, args: Record<string, unknown> = {}) {
   if (acting) return;
   acting = true;
+  // A poll begun before this mutation cannot replace the returned workspace.
+  const generation = ++workspaceGeneration;
   try {
-    const result = await api<{ session_id?: string }>("/api/action", { op, session: sessionId, ...args });
-    if (op === "create" && result.session_id) selectSession(result.session_id);
+    const result = await api<{ workspace: WorkspaceSnapshot }>("/api/action", { op, session: sessionId, ...args });
+    if (generation === workspaceGeneration) {
+      applyWorkspace(result.workspace);
+      focusTerminal();
+    }
   } catch (error) {
-    status.textContent = String(error);
-    return;
+    if (generation === workspaceGeneration) status.textContent = String(error);
   } finally {
     acting = false;
   }
-  await refresh();
-  focusTerminal();
 }
 
 function place(element: HTMLElement, [x, y, width, height]: Rect) {
@@ -335,13 +342,17 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
     void WebTerminal.create(terminal, url.href, { autofocus: false, fontSize: 14, renderer: rendererChoice, bidi: bidiEnabled, theme: terminalTheme(), uploadFile:file=>uploadToPane(file,ownerSession,id) }).then((instance) => {
       if (panes.get(id) === mounted) {
         mounted.terminal = instance;
-        if (activeWindow?.focused_block_id === id) { focusTerminal(); runSearch(); }
+        const active = activeWindow?.focused_block_id === id;
+        instance.setCursorBlink(active);
+        if (active) { focusTerminal(); runSearch(); }
       }
       else instance.dispose();
     }).catch((error) => { terminal.textContent = String(error); });
   }
   pane.element.querySelector(".pane-label")!.textContent = block.label || "Shell";
-  pane.element.classList.toggle("active", activeWindow?.focused_block_id === id);
+  const active = activeWindow?.focused_block_id === id;
+  pane.element.classList.toggle("active", active);
+  pane.terminal?.setCursorBlink(active);
   place(pane.element, rect);
 }
 
@@ -432,7 +443,7 @@ function renderLayout(node: Layout, blocks: Map<string, Block>, keep: Set<string
   };
   const cancelDrag = () => endDrag();
   divider.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || dragging) return;
+    if (event.button !== 0 || dragging || acting) return;
     event.preventDefault();
     pointerId = event.pointerId;
     dragging = true;

@@ -280,22 +280,55 @@ func (k rexKey) encode(cursorApplication bool) string {
 
 type terminalModes struct {
 	cursor, paste, focus bool
-	tail                 []byte
+	tail                 [7]byte // Longest recognized sequence is eight bytes.
+	tailLen              int
 }
 
 func (m *terminalModes) update(data []byte) {
-	combined := append(m.tail, data...)
-	check := func(mode string, value *bool) {
-		on := bytes.LastIndex(combined, []byte("\x1b[?"+mode+"h"))
-		off := bytes.LastIndex(combined, []byte("\x1b[?"+mode+"l"))
-		if on >= 0 || off >= 0 {
-			*value = on > off
-		}
+	var bridge [14]byte
+	n := copy(bridge[:], m.tail[:m.tailLen])
+	n += copy(bridge[n:], data[:min(len(data), len(m.tail))])
+	// Check escapes that might straddle the read boundary, then scan new bytes
+	// in order. Normal output without escapes requires just one byte search.
+	m.scanModes(bridge[:n], m.tailLen)
+	m.scanModes(data, len(data))
+	if len(data) >= len(m.tail) {
+		m.tailLen = copy(m.tail[:], data[len(data)-len(m.tail):])
+	} else {
+		m.tailLen = copy(m.tail[:], bridge[max(0, n-len(m.tail)):n])
 	}
-	check("1", &m.cursor)
-	check("2004", &m.paste)
-	check("1004", &m.focus)
-	m.tail = append(m.tail[:0], combined[max(0, len(combined)-7):]...)
+}
+
+func (m *terminalModes) scanModes(data []byte, starts int) {
+	for starts > 0 {
+		i := bytes.IndexByte(data[:starts], '\x1b')
+		if i < 0 {
+			return
+		}
+		data = data[i:]
+		if len(data) >= 5 {
+			switch string(data[:5]) {
+			case "\x1b[?1h":
+				m.cursor = true
+			case "\x1b[?1l":
+				m.cursor = false
+			}
+		}
+		if len(data) >= 8 {
+			switch string(data[:8]) {
+			case "\x1b[?2004h":
+				m.paste = true
+			case "\x1b[?2004l":
+				m.paste = false
+			case "\x1b[?1004h":
+				m.focus = true
+			case "\x1b[?1004l":
+				m.focus = false
+			}
+		}
+		data = data[1:]
+		starts -= i + 1
+	}
 }
 
 func (p *pane) modes() terminalModes {
