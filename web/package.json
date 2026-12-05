@@ -13,6 +13,6 @@
   },
   "type": "module",
   "dependencies": {
-    "ghostty-web": "github:rcarmo/ghostty-web#65ea3ddbbd421c5a863c4de72866faf2ae73ad58"
+    "ghostty-web": "github:rcarmo/ghostty-web#4e13ee951fa2415d2c95a934e55384818950156b"
   }
 }

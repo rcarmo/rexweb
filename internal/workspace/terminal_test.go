@@ -2,7 +2,12 @@ package workspace
 
 import (
 	"bytes"
+	"os/exec"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/creack/pty"
 )
 
 func TestTerminalModesAcrossPTYReads(t *testing.T) {
@@ -48,6 +53,82 @@ func TestReplayAfterHistoryWrap(t *testing.T) {
 		if want := byte(i/(16<<10) + 1); value != want {
 			t.Fatalf("replay byte %d = %d, want %d", i, value, want)
 		}
+	}
+}
+
+// A TUI's retained delta stream is not a complete screen after history wraps.
+// Only a browser reset needs a fresh application frame; valid resumes and
+// native viewers must keep their existing output/resize semantics.
+func TestTruncatedBrowserReplayRequestsRedraw(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		browser bool
+		offset  int64
+		redraw  bool
+	}{
+		{"truncated browser", true, 0, true},
+		{"valid browser resume", true, historyBytes, false},
+		{"truncated native", false, 0, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cmd := exec.Command("/bin/sh", "-c", `trap 'printf "REDRAW\n"' WINCH; printf 'READY\n'; while :; do read line; done`)
+			cmd.Dir = t.TempDir()
+			file, err := pty.Start(cmd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { cmd.Process.Kill(); file.Close(); cmd.Wait() })
+			output := make(chan string, 16)
+			go func() {
+				defer close(output)
+				buf := make([]byte, 1024)
+				for {
+					n, err := file.Read(buf)
+					if n > 0 {
+						output <- string(buf[:n])
+					}
+					if err != nil {
+						return
+					}
+				}
+			}()
+			waitFor := func(marker string, timeout time.Duration) bool {
+				timer := time.NewTimer(timeout)
+				defer timer.Stop()
+				var text string
+				for {
+					select {
+					case chunk, ok := <-output:
+						if !ok {
+							return false
+						}
+						text += chunk
+						if strings.Contains(text, marker) {
+							return true
+						}
+					case <-timer.C:
+						return false
+					}
+				}
+			}
+			if !waitFor("READY", 3*time.Second) {
+				t.Fatal("foreground job did not start")
+			}
+			p := &pane{file: file, history: make([]byte, historyBytes)}
+			p.publish(bytes.Repeat([]byte("x"), historyBytes+1))
+			a, err := p.attachViewer(test.offset, "test", test.browser)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.detach(a)
+			timeout := 200 * time.Millisecond
+			if test.redraw {
+				timeout = 3 * time.Second
+			}
+			if got := waitFor("REDRAW", timeout); got != test.redraw {
+				t.Fatalf("redraw = %t, want %t", got, test.redraw)
+			}
+		})
 	}
 }
 

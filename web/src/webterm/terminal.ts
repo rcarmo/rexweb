@@ -631,9 +631,8 @@ class WebTerminal {
     if (key) {
       localStorage.removeItem(key);
     }
-    if (!this.bellActive) {
-      return;
-    }
+    // The previous pane may have owned the title's bell before it was
+    // unmounted. A newly focused pane must clear that stale indicator too.
     this.bellActive = false;
     document.title = this.baseTitle;
   }
@@ -1547,6 +1546,7 @@ class WebTerminal {
   /** Restore focus after workspace navigation or a dialog closes. */
   focus(activate = false): void {
     if (this.disposed) return;
+    this.clearBellState();
     if (this.mobileKeyboard) this.mobileKeyboard.focus();
     else {
       this.updateInputPosition();

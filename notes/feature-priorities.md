@@ -36,7 +36,7 @@ Keep the current custom WASM build until the official prebuilt module has equiva
 
 ## Source provenance
 
-- Current renderer: [rcarmo/ghostty-web 65ea3dd](https://github.com/rcarmo/ghostty-web/tree/65ea3ddbbd421c5a863c4de72866faf2ae73ad58).
+- Current renderer: [rcarmo/ghostty-web 4e13ee9](https://github.com/rcarmo/ghostty-web/tree/4e13ee951fa2415d2c95a934e55384818950156b).
 - Official core: [Ghostty c6174c88](https://github.com/ghostty-org/ghostty/tree/c6174c88f42b48adb14857c9233b16f6947ab732), built with Zig 0.17.0.
 - ABI/search/scheduling ideas: [rundel/ghostterm](https://github.com/rundel/ghostterm/tree/0708fc36).
 - Status, image and BiDi starting points: [NimbleMarkets/ghostty-web](https://github.com/NimbleMarkets/ghostty-web/tree/64200917c61d64f0933b2034b0bbb186e3d2b914). The GPU compositor is a local implementation, not a port of its glyph-instancing pipeline.

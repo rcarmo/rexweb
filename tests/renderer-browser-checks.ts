@@ -32,6 +32,7 @@ export async function checkRenderer(page: Page) {
           await document.fonts.ready;
           window.rendererReady = true;
         </script>`, { headers: { "Content-Type": "text/html" } });
+      if (path === "/link-target") return new Response("terminal link opened");
       const asset = assets.get(path);
       return asset ? new Response(asset) : new Response("not found", { status: 404 });
     },
@@ -143,6 +144,56 @@ export async function checkRenderer(page: Page) {
         bubbles: true, cancelable: true }));
     });
     await page.waitForFunction(url => (window as any).clickedURL === url, url);
+
+    // Exercise default activation, not just the onLinkClick callback. Firefox
+    // requires opening within the native click task rather than after await.
+    const target = `http://127.0.0.1:${host.port}/link-target`;
+    await page.evaluate(target => {
+      const term = (window as any).rendererTerm;
+      term.options.onLinkClick = undefined;
+      term.reset();
+      term.write(target + '\r\n\x1b]8;;' + target + '\x07OSC LINK\x1b]8;;\x07');
+    }, target);
+    await settle();
+    await page.evaluate(() => {
+      const term = (window as any).rendererTerm;
+      const canvas = term.renderer.getCanvas();
+      const rect = canvas.getBoundingClientRect();
+      const original = window.open;
+      let dispatching = false;
+      let opened = 0;
+      window.open = (() => {
+        if (!dispatching) throw new Error('link opened after the click task');
+        opened++;
+        return null;
+      }) as typeof window.open;
+      try {
+        for (const row of [0, 1]) {
+          dispatching = true;
+          canvas.dispatchEvent(new MouseEvent('click', {view: window, ctrlKey: true,
+            clientX: rect.left + term.renderer.charWidth * 2.5,
+            clientY: rect.top + term.renderer.charHeight * (row + 0.5), bubbles: true}));
+          dispatching = false;
+        }
+        if (opened !== 2) throw new Error('plain URL or OSC 8 did not activate synchronously');
+      } finally { window.open = original; }
+    });
+    for (const row of [0, 1]) {
+      const point = await page.evaluate(row => {
+        const term = (window as any).rendererTerm;
+        const rect = term.renderer.getCanvas().getBoundingClientRect();
+        return {x: rect.left + term.renderer.charWidth * 2.5,
+          y: rect.top + term.renderer.charHeight * (row + 0.5)};
+      }, row);
+      const popupPromise = page.waitForEvent('popup');
+      await page.keyboard.down('Control');
+      try { await page.mouse.click(point.x, point.y); }
+      finally { await page.keyboard.up('Control'); }
+      const popup = await popupPromise;
+      await popup.waitForURL(target);
+      assert(await popup.locator('body').textContent() === 'terminal link opened', 'modifier-click did not open the link');
+      await popup.close();
+    }
     await page.evaluate(()=>{
       const term=(window as any).rendererTerm;term.reset();term.write('ABCDE\r\nFGHIJ\r\nKLMNO');term.selectRectangle(1,0,3,2);
       if(term.getSelection()!=='BCD\nGHI\nLMN')throw new Error('core rectangular copy failed');

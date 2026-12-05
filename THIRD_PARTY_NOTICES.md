@@ -5,7 +5,7 @@ The project's MIT licence applies to its own code. The following components reta
 | Component | Version or source | Licence and retained notice |
 | --- | --- | --- |
 | webterm terminal component and styles | [fe3cc0340b5f4e86ec73ae5dcf311d78930134ec](https://github.com/rcarmo/webterm/tree/fe3cc0340b5f4e86ec73ae5dcf311d78930134ec) | MIT; [original notice](licenses/webterm-MIT.txt), copyright 2026 Rui Carmo |
-| ghostty-web JavaScript and WASM | [rcarmo fork, 65ea3ddbbd421c5a863c4de72866faf2ae73ad58](https://github.com/rcarmo/ghostty-web/tree/65ea3ddbbd421c5a863c4de72866faf2ae73ad58) | [MIT](licenses/ghostty-web-MIT.txt), copyright 2025 Coder |
+| ghostty-web JavaScript and WASM | [rcarmo fork, 4e13ee951fa2415d2c95a934e55384818950156b](https://github.com/rcarmo/ghostty-web/tree/4e13ee951fa2415d2c95a934e55384818950156b) | [MIT](licenses/ghostty-web-MIT.txt), copyright 2025 Coder |
 | bidi-js bidirectional algorithm | [1.0.3](https://github.com/lojjic/bidi-js), Unicode 13 tables | [MIT](licenses/bidi-js-MIT.txt), copyright 2021 Jason Johnston |
 | Adapted BiDi row mapper | [NimbleMarkets/ghostty-web 64200917](https://github.com/NimbleMarkets/ghostty-web/tree/64200917c61d64f0933b2034b0bbb186e3d2b914) | [MIT](licenses/nimble-bidi-MIT.txt), copyright 2025 Coder |
 | RE2JS regular expression engine | [2.10.0](https://github.com/le0pard/re2js), linear-time advanced search | [MIT](licenses/re2js-MIT.txt) |
@@ -22,7 +22,7 @@ The project's MIT licence applies to its own code. The following components reta
 | Gorilla WebSocket | [v1.5.3](https://github.com/gorilla/websocket/tree/v1.5.3) | [BSD-2-Clause](licenses/gorilla-websocket-BSD-2-Clause.txt), copyright 2013 The Gorilla WebSocket Authors |
 | FiraCode Nerd Font | Fira Code 6.002, patched with Nerd Fonts 3.4.0, as recorded in the font's name table | [SIL OFL 1.1](licenses/FiraCode-OFL-1.1.txt), [Nerd Fonts notices](licenses/nerd-fonts-LICENSE.txt), and retained glyph notices below |
 
-The webterm component is adapted for native desktop textarea focus, cursor-anchored composition, same-origin viewer handoff, pane lifecycle, consumed-byte replay offsets, shared cursor-anchored mobile input, clipboard/IME handling, focused-pane search and active-pane cursor blinking. The workspace CSS preserves Ghostty's intrinsic canvas dimensions so rendering and pointer hit-testing use the same cell grid. Its original MIT notice is retained. The ghostty-web fork includes MIT-licensed adaptations from [rundel/ghostterm](https://github.com/rundel/ghostterm) for ABI layouts, search integration and cooperative parsing.
+The webterm component is adapted for native desktop textarea focus, cursor-anchored composition, same-origin viewer handoff, pane lifecycle, consumed-byte replay offsets, shared cursor-anchored mobile input, clipboard/IME handling, focused-pane search, active-pane cursor blinking and bell clearing on workspace focus. The workspace CSS preserves Ghostty's intrinsic canvas dimensions so rendering and pointer hit-testing use the same cell grid. Its original MIT notice is retained. The ghostty-web fork includes MIT-licensed adaptations from [rundel/ghostterm](https://github.com/rundel/ghostterm) for ABI layouts, search integration and cooperative parsing. The pinned fork includes synchronous built-in link activation to preserve Firefox's click user activation; asynchronous custom providers retain their existing lookup path. No local ghostty-web patch is applied.
 
 ## Font glyph notices
 

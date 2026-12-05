@@ -491,7 +491,11 @@ function render() {
     button.title = label.textContent;
     button.append(icon("terminal"), label);
     button.setAttribute("aria-current", String(entry === activeWindow));
-    button.addEventListener("click", () => void act("focus-window", { window: entry.window_id }));
+    button.addEventListener("click", () => {
+      if (entry.window_id !== activeWindow?.window_id) void act("focus-window", { window: entry.window_id });
+      else focusTerminal();
+    });
+    button.addEventListener("dblclick", () => runCommand("rename-window", undefined, entry.label, entry.window_id));
     return button;
   }));
   const focusedSplit = (document.activeElement as HTMLElement | null)?.dataset.split;
@@ -530,7 +534,7 @@ function render() {
   if (previousBlock !== activeWindow?.focused_block_id) { focusTerminal(); runSearch(); }
 }
 
-function runCommand(op: string, block = activeWindow?.focused_block_id, initialName = "") {
+function runCommand(op: string, block = activeWindow?.focused_block_id, initialName = "", window = activeWindow?.window_id) {
   chooser.close();
   if(op==='upload-file'){uploadInput.click();return;}
   if(op==='previous-prompt'||op==='next-prompt'){
@@ -538,25 +542,28 @@ function runCommand(op: string, block = activeWindow?.focused_block_id, initialN
     focusTerminal();return;
   }
   if(op==='export-text'||op==='export-html'||op==='export-vt'){void exportFocused(op.slice(7) as 'text'|'html'|'vt');return;}
-  if (op === "create" || op === "rename" || op === "destroy" || op === "close-block") {
-    const naming = op === "create" || op === "rename";
-    const label = op === "create" ? "New session" : op === "rename" ? "Rename session" :
+  if (op === "create" || op === "rename" || op === "rename-window" || op === "destroy" || op === "close-block") {
+    const renaming = op === "rename" || op === "rename-window";
+    const naming = op === "create" || renaming;
+    const label = op === "create" ? "New session" : op === "rename-window" ? "Rename tab" : op === "rename" ? "Rename session" :
       op === "destroy" ? "End session?" : "Close pane?";
     document.querySelector("#action-title")!.textContent = label;
     document.querySelector("#action-description")!.textContent = naming ?
-      (op === "create" ? "Start a new terminal workspace." : "Choose a name for this workspace.") :
+      (op === "create" ? "Start a new terminal workspace." : op === "rename-window" ? "Choose a name for this tab." : "Choose a name for this workspace.") :
       (op === "destroy" ? `This will end “${view?.label || "this session"}” and its running programs.` :
         "This will close this terminal and its running program.");
-    document.querySelector<HTMLElement>("#action-label")!.hidden = !naming;
+    const nameLabel = document.querySelector<HTMLElement>("#action-label")!;
+    nameLabel.hidden = !naming;
+    nameLabel.textContent = op === "rename-window" ? "Tab name" : "Session name";
     actionName.hidden = !naming;
     actionName.disabled = !naming;
-    actionName.value = op === "rename" ? view?.label ?? "" : initialName;
+    actionName.value = op === "rename" ? view?.label ?? "" : op === "rename-window" ? initialName || activeWindow?.label || "" : initialName;
     const submit = document.querySelector<HTMLButtonElement>("#action-submit")!;
-    submit.textContent = op === "create" ? "Create session" : op === "rename" ? "Save name" :
+    submit.textContent = op === "create" ? "Create session" : renaming ? "Save name" :
       op === "destroy" ? "End session" : "Close pane";
     submit.classList.toggle("danger", !naming);
     const targetSession = sessionId;
-    pendingAction = () => void act(op, { session: targetSession, block, ...(naming ? { label: actionName.value.trim() } : {}) });
+    pendingAction = () => void act(op, { session: targetSession, block, ...(op === "rename-window" ? { window } : {}), ...(naming ? { label: actionName.value.trim() } : {}) });
     actionDialog.showModal();
     if (naming) { actionName.focus(); actionName.select(); }
     else actionDialog.querySelector<HTMLButtonElement>("[data-dismiss]")!.focus();
@@ -585,6 +592,7 @@ function renderChooser() {
       { label: "New session", glyph: "plus", run: () => runCommand("create") },
       ...(view ? [
         { label: "New tab", glyph: "plus", run: () => runCommand("new-window") },
+        { label: "Rename tab", glyph: "terminal", run: () => runCommand("rename-window") },
         { label: rendererChoice === 'webgpu' ? 'Use Canvas renderer (reload)' : 'Try WebGPU compositor (reload)', glyph: 'terminal', run: () => chooseRenderer(rendererChoice === 'webgpu' ? 'canvas' : 'webgpu') },
         { label: bidiEnabled ? 'Disable RTL/BiDi (reload)' : 'Enable RTL/BiDi (reload)', glyph: 'terminal', run: chooseBidi },
         ...(uploadsEnabled?[{label:'Upload files…',glyph:'plus',run:()=>runCommand('upload-file')}]:[]),

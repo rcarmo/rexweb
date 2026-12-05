@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 	"rexweb/internal/vt"
 )
 
@@ -269,6 +270,14 @@ func (p *pane) attachViewer(offset int64, consumer string, browser bool) (attach
 		if browser {
 			a.wake = make(chan struct{}, 1)
 			p.browser = a.wake
+			if reset && oldest > 0 && p.file != nil {
+				// Retained output can start halfway through a TUI's incremental
+				// frame. Ask the foreground job (not merely the shell) to redraw.
+				// The viewer is registered first so that repaint bytes follow replay.
+				if group, err := unix.IoctlGetInt(int(p.file.Fd()), unix.TIOCGPGRP); err == nil && group > 0 {
+					_ = unix.Kill(-group, unix.SIGWINCH)
+				}
+			}
 		} else {
 			a.live = make(chan paneUpdate, 32)
 			p.updates, p.consumer = a.live, consumer

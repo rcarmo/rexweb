@@ -43,6 +43,25 @@ try {
  await page.goto(`http://${address}`);
  await page.waitForSelector(".webterm-terminal.-connected");await helperCount();
  await checkViewport(page);
+ // Tabs have their own names, separate from session labels.
+ await page.locator('.window-tab').first().dblclick();
+ await page.locator('#action-name').fill('Named tab');
+ await page.getByRole('button',{name:'Save name',exact:true}).click();
+ await page.waitForFunction(()=>document.querySelector('.window-tab')?.textContent==='Named tab').catch(()=>{throw new Error('Tab rename did not render');});
+ await page.waitForTimeout(1100); // Bell suppression covers buffered output just after focus.
+ await typeMobile("printf '\\007'\r");
+ await page.waitForFunction(()=>document.title.startsWith('🔔')).catch(()=>{throw new Error('Bell did not activate');});
+ await page.getByRole('button',{name:'New tab',exact:true}).click();
+ await page.waitForSelector('.webterm-terminal.-connected');
+ await page.waitForFunction(()=>!document.title.startsWith('🔔')).catch(()=>{throw new Error('New tab did not clear bell');});
+ await page.evaluate(async()=>{
+  const session=new URL(location.href).searchParams.get('session');
+  const {view}=await (await fetch('api/sessions?'+new URLSearchParams({session:session!}))).json();
+  await fetch('api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'close-window',session,window:view.active_window_id})});
+ });
+ await page.waitForFunction(()=>document.querySelectorAll('.window-tab').length===1).catch(()=>{throw new Error('Extra test tab did not close');});
+ await page.waitForSelector('.webterm-terminal.-connected');
+ assert(!(await page.title()).startsWith('🔔'),'returning to a remounted pane retained its bell');
  await page.locator(".mobile-keybar").evaluate(el=>{el.dataset.testIdentity="original"});
  await page.getByRole("button",{name:"Split right",exact:true}).first().click();
  await page.waitForFunction(()=>document.querySelectorAll(".webterm-terminal.-connected").length===2);await helperCount();

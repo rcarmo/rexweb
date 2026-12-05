@@ -5,7 +5,7 @@
     "": {
       "name": "webterm-frontend",
       "dependencies": {
-        "ghostty-web": "github:rcarmo/ghostty-web#65ea3ddbbd421c5a863c4de72866faf2ae73ad58",
+        "ghostty-web": "github:rcarmo/ghostty-web#4e13ee951fa2415d2c95a934e55384818950156b",
       },
       "devDependencies": {
         "playwright": "1.61.0",
@@ -19,7 +19,7 @@
 
     "fsevents": ["fsevents@2.3.2", "", { "os": "darwin", "hasInstallScript": true }, "sha512-xiqMQR4xAeHTuB9uWm+fFRcIOgKBMiOBP+eXiyT7jsgVCq1bkVygt00oASowB7EdtpOHaaPgKt812P9ab+DDKA=="],
 
-    "ghostty-web": ["ghostty-web@github:rcarmo/ghostty-web#65ea3dd", { "dependencies": { "bidi-js": "1.0.3", "re2js": "2.10.0" } }, "rcarmo-ghostty-web-65ea3dd", "sha512-Jtq10ShLV8aaNDvOqGj7UvYSgPYDBibQD9iTBf0Vco+l7pOMEcKdONCM6s0jBaJZKPKTHvd9xbjnGqr9hDix/w=="],
+    "ghostty-web": ["ghostty-web@github:rcarmo/ghostty-web#4e13ee9", { "dependencies": { "bidi-js": "1.0.3", "re2js": "2.10.0" } }, "rcarmo-ghostty-web-4e13ee9", "sha512-zuC3ZMSvaLZZDxNCFfYuDl+zXWh0q+mwDVV6rOauWhRJLVqS3E6DuBpIuLdoqfr1FewFyubWUL6HVTVC4Mr6uA=="],
 
     "playwright": ["playwright@1.61.0", "", { "dependencies": { "playwright-core": "1.61.0" }, "optionalDependencies": { "fsevents": "2.3.2" }, "bin": { "playwright": "cli.js" } }, "sha512-Z+7BeeqQPRRzklHsVFP4KTGIyMxKUmfeRA4WisM6G3/XW6nwGeX6fX9qYaDa+CiUqpOkb2f6X3nar05R3kSuJQ=="],
 

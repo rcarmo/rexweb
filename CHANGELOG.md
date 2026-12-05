@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 — 2026-12-05
+
+- Request a foreground-app redraw when truncated terminal history is replayed, fixing partially restored `btop` panes without restarting their processes.
+- Added tab renaming through the command menu and double-clicking the active tab.
+- Clear stale bell indicators when focusing or returning to a pane.
+- Fixed Firefox modifier-click link activation by updating ghostty-web to open built-in URL and OSC 8 links within the native click task.
+
 ## 0.2.0 — 2026-12-05
 
 - Workspace actions render from their server response instead of waiting for two follow-up requests. Background refresh fetches the session list and selected layout together.
