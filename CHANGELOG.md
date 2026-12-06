@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3 — 2026-12-06
+
+- Fixed a repeated recompilation/re-instantiation of the server-side Ghostty VT module on every PTY read, cutting steady-state feed latency about 7x and per-feed allocations roughly in half.
+- The browser poll now reuses cached terminal metadata when nothing changed, instead of re-copying and re-sorting VT state every 1.5s; the frontend also skips DOM rewrites when metadata is unchanged.
+- Added allocation-budget, metadata-cache and no-reply regression tests to keep these properties covered.
+
 ## 0.2.2 — 2026-12-05
 
 - Request a foreground-app redraw when truncated terminal history is replayed, fixing partially restored `btop` panes without restarting their processes.

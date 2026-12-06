@@ -41,6 +41,13 @@ type pane struct {
 	size     pty.Winsize
 	lagging  bool
 	finished bool
+
+	// cached metadata for the periodic browser poll; recomputed only when the
+	// authoritative VT revision or exit state changes.
+	cachedMeta     fields
+	cachedMetaRev  uint64
+	cachedFinished bool
+	cachedErr      bool
 }
 
 type attachment struct {
@@ -419,8 +426,19 @@ func (p *pane) metadata() vt.Info {
 func (p *pane) metadataSummary() fields {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	info := vt.Info{}
+	stateErr := p.stateErr != nil
+	rev := uint64(0)
 	if p.state != nil {
+		rev = p.state.Revision()
+	}
+	if p.cachedMeta != nil && p.cachedMetaRev == rev && p.finished == p.cachedFinished && stateErr == p.cachedErr {
+		// The authoritative VT state and exit status are unchanged since the
+		// last poll; reuse the previously built fields instead of copying
+		// and re-sorting every 1.5s.
+		return p.cachedMeta
+	}
+	info := vt.Info{}
+	if rev != 0 {
 		info = p.state.Info()
 	}
 	result := fields{"title": info.Title, "pwd": info.PWD, "revision": info.Revision, "state": ""}
@@ -453,5 +471,9 @@ func (p *pane) metadataSummary() fields {
 		result["state"] = "error"
 		result["message"] = "Terminal state unavailable"
 	}
+	p.cachedMeta = result
+	p.cachedMetaRev = info.Revision
+	p.cachedFinished = p.finished
+	p.cachedErr = stateErr
 	return result
 }

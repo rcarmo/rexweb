@@ -220,9 +220,22 @@ function updateMetadata(next:View) {
   for(const [id,metadata] of Object.entries(next.terminal_metadata??{})){
     const pane=panes.get(id);if(!pane)continue;
     const label=pane.element.querySelector<HTMLElement>('.pane-label');
-    if(label){label.textContent=metadata.title||'Shell';label.title=metadata.pwd||'';}
+    if(label){
+      const title=metadata.title||'Shell';const pwd=metadata.pwd||'';
+      // Avoid rewrites/relayout on the 1.5s poll when nothing changed.
+      if(label.textContent!==title)label.textContent=title;
+      if(label.title!==pwd)label.title=pwd;
+    }
     const badge=pane.element.querySelector<HTMLElement>('.pane-status');
-    if(badge){badge.hidden=!metadata.state||metadata.state==='idle';badge.dataset.state=metadata.state;badge.textContent=metadata.state+(metadata.progress!==undefined?` ${metadata.progress}%`:'');badge.title=metadata.message||metadata.status_title||metadata.app||metadata.state;}
+    if(badge){
+      const hidden=!metadata.state||metadata.state==='idle';
+      const text=metadata.state+(metadata.progress!==undefined?` ${metadata.progress}%`:'');
+      const tip=metadata.message||metadata.status_title||metadata.app||metadata.state;
+      if(badge.hidden!==hidden)badge.hidden=hidden;
+      if(badge.dataset.state!==metadata.state)badge.dataset.state=metadata.state;
+      if(badge.textContent!==text)badge.textContent=text;
+      if(badge.title!==tip)badge.title=tip;
+    }
   }
 }
 

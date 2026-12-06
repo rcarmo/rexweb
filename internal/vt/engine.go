@@ -32,7 +32,11 @@ type Engine struct {
 
 func NewEngine(ctx context.Context, wasm []byte) (*Engine, error) {
 	cache := wazero.NewCompilationCache()
-	config := wazero.NewRuntimeConfig().WithCompilationCache(cache).WithMemoryLimitPages(1024).WithCloseOnContextDone(true)
+	// Deliberately no WithCloseOnContextDone: Feed passes a per-call cancelable
+	// timeout context, and close-on-done tore the module down and re-instantiated
+	// it on every PTY read (recompiling/allocating per feed). Lifecycle is owned
+	// explicitly by State.Close/Engine.Close instead.
+	config := wazero.NewRuntimeConfig().WithCompilationCache(cache).WithMemoryLimitPages(1024)
 	warm := wazero.NewRuntimeWithConfig(ctx, config)
 	if _, err := warm.CompileModule(ctx, wasm); err != nil {
 		warm.Close(ctx)
@@ -480,6 +484,9 @@ func (s *State) Feed(data []byte) ([]byte, error) {
 		s.dirtyPWD = false
 		s.info.Revision++
 	}
+	if len(s.replies) == 0 {
+		return nil, s.callbackErr
+	}
 	return append([]byte(nil), s.replies...), s.callbackErr
 }
 
@@ -539,6 +546,16 @@ func (s *State) Resize(cols, rows, cellWidth, cellHeight uint32) error {
 	s.cols, s.rows, s.cellWidth, s.cellHeight = cols, rows, cellWidth, cellHeight
 	return nil
 }
+
+// Revision reports only the metadata revision without copying or sorting the
+// full Info (which is heavier). It lets the workspace poll skip re-deriving
+// unchanged metadata every 1.5s.
+func (s *State) Revision() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.info.Revision
+}
+
 func (s *State) Info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()

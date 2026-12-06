@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"bytes"
+	"fmt"
 	"os/exec"
 	"strings"
 	"testing"
@@ -129,6 +130,26 @@ func TestTruncatedBrowserReplayRequestsRedraw(t *testing.T) {
 				t.Fatalf("redraw = %t, want %t", got, test.redraw)
 			}
 		})
+	}
+}
+
+func TestMetadataCacheStableAcrossPolls(t *testing.T) {
+	p := &pane{history: make([]byte, historyBytes), size: pty.Winsize{Cols: 80, Rows: 24}}
+	first := p.metadataSummary()
+	second := p.metadataSummary()
+	// Unchanged authoritative state reuses the exact same field map.
+	if fmt.Sprintf("%p", first) != fmt.Sprintf("%p", second) {
+		t.Fatal("unchanged metadata did not reuse the cached map")
+	}
+	// Exit-state changes invalidate the cache.
+	p.finished = true
+	p.exitCode = 3
+	third := p.metadataSummary()
+	if third["state"] != "error" || third["message"] != "Exited with status 3" {
+		t.Fatalf("exit state not reflected: %v", third)
+	}
+	if fmt.Sprintf("%p", first) == fmt.Sprintf("%p", third) {
+		t.Fatal("cached map reused across a state change")
 	}
 }
 
