@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.4 — 2026-12-08
 
 - The browser terminal stream now uses server-side WebSocket keepalives (15s control ping, 45s read deadline), matching the native rex streams. A viewer whose network died silently is reaped promptly and releases its pane attachment, so reconnects no longer wait for TCP retransmission to give up (minutes) while a stale 409 pins the pane.
 - Benchmark timers now exclude setup work: the cached-metadata benchmark measures the ~200ns zero-alloc poll it guards instead of one-time engine setup, and the history-copy/attach-replay benchmarks no longer count their fill loops.
