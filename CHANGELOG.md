@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The browser terminal stream now uses server-side WebSocket keepalives (15s control ping, 45s read deadline), matching the native rex streams. A viewer whose network died silently is reaped promptly and releases its pane attachment, so reconnects no longer wait for TCP retransmission to give up (minutes) while a stale 409 pins the pane.
+- Benchmark timers now exclude setup work: the cached-metadata benchmark measures the ~200ns zero-alloc poll it guards instead of one-time engine setup, and the history-copy/attach-replay benchmarks no longer count their fill loops.
+- `make race` enables cgo explicitly so the race detector runs on toolchains that default to `CGO_ENABLED=0`.
+
 ## 0.2.3 — 2026-12-06
 
 - Fixed a repeated recompilation/re-instantiation of the server-side Ghostty VT module on every PTY read, cutting steady-state feed latency about 7x and per-feed allocations roughly in half.

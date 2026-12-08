@@ -215,6 +215,15 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Browsers answer control pings with pongs automatically, so a peer whose
+	// network died silently stops ponging and is reaped here instead of pinning
+	// the pane attachment (which blocks reconnects with 409) until TCP
+	// retransmission gives up minutes later.
+	ws.SetReadDeadline(time.Now().Add(s.browserKeepaliveTimeout))
+	ws.SetPongHandler(func(string) error { return ws.SetReadDeadline(time.Now().Add(s.browserKeepaliveTimeout)) })
+	keepalive := time.NewTicker(s.browserKeepaliveInterval)
+	defer keepalive.Stop()
+
 	done = make(chan struct{})
 	pongs := make(chan json.RawMessage, 1)
 	go func() {
@@ -227,6 +236,10 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-done:
 			return
+		case <-keepalive.C:
+			if ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)) != nil {
+				return
+			}
 		case pong := <-pongs:
 			if writeJSON(ws, "pong", pong) != nil {
 				return

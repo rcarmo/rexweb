@@ -30,7 +30,7 @@ check: build-web
 	$(MAKE) test
 
 race: build-web
-	go test -race ./...
+	CGO_ENABLED=1 go test -race ./...
 
 smoke: build-go
 	sh tests/rex-smoke.sh

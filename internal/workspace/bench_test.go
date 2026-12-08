@@ -81,6 +81,7 @@ func BenchmarkCopyHistory(b *testing.B) {
 	for i := range 256 {
 		p.publish(bytes.Repeat([]byte{byte(i)}, 16<<10))
 	}
+	b.ResetTimer()
 	dst := make([]byte, 32<<10)
 	b.ReportAllocs()
 	b.SetBytes(int64(len(dst)))
@@ -100,6 +101,7 @@ func BenchmarkMetadataSummaryCached(b *testing.B) {
 	// Populate status records once; thereafter the poll is unchanged.
 	p.publish([]byte("\x1b]7501;state=working:progress=42:app=bench\x07"))
 	p.metadataSummary() // warm the cache
+	b.ResetTimer()
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		p.metadataSummary()
@@ -111,6 +113,7 @@ func BenchmarkAttachReplay(b *testing.B) {
 	for i := range 256 {
 		p.publish(bytes.Repeat([]byte{byte(i)}, 16<<10))
 	}
+	b.ResetTimer()
 	b.ReportAllocs()
 	b.SetBytes(historyBytes)
 	for i := 0; i < b.N; i++ {

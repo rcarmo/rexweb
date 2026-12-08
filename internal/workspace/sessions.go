@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 type fields map[string]any
@@ -29,6 +30,11 @@ type Store struct {
 	watchers map[chan workspaceEvent]struct{}
 	vtEngine *vt.Engine
 	uploads  *uploadRoot
+
+	// Keepalive timings for the browser terminal stream, mirroring the native
+	// rex streams. Set at construction; tests shorten them before serving.
+	browserKeepaliveInterval time.Duration
+	browserKeepaliveTimeout  time.Duration
 }
 
 type session struct {
@@ -55,7 +61,7 @@ type node struct {
 }
 
 func New(shell string, sandbox Sandbox) *Store {
-	return &Store{shell: shell, sandbox: sandbox, hostID: uuid(), watchers: make(map[chan workspaceEvent]struct{})}
+	return &Store{shell: shell, sandbox: sandbox, hostID: uuid(), watchers: make(map[chan workspaceEvent]struct{}), browserKeepaliveInterval: 15 * time.Second, browserKeepaliveTimeout: 45 * time.Second}
 }
 
 // EnableVT installs the shared compilation cache before any panes are started.

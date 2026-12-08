@@ -2,14 +2,154 @@ package workspace
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"net"
+	"net/http/httptest"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/creack/pty"
+	"github.com/gorilla/websocket"
 )
+
+// keepaliveTestStore starts a store with one live pane behind /api/terminal
+// and shortens the browser stream keepalive so tests observe it quickly.
+func keepaliveTestStore(t *testing.T) string {
+	t.Helper()
+	store := New("/bin/sh", Sandbox{root: t.TempDir(), host: true})
+	store.browserKeepaliveInterval = 20 * time.Millisecond
+	store.browserKeepaliveTimeout = 100 * time.Millisecond
+	result, err := store.mutate(action{Op: "create"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(store.Handler())
+	t.Cleanup(func() { ts.Close(); store.Close() })
+	item := store.find(result["session_id"].(string))
+	for _, p := range item.panes {
+		return "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/terminal?session=" + item.ID + "&block=" + p.id
+	}
+	t.Fatal("create produced no pane")
+	return ""
+}
+
+// keepaliveReady consumes stream/replay frames until the stream is ready.
+func keepaliveReady(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		kind, data, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kind != websocket.TextMessage {
+			continue
+		}
+		var msg [2]json.RawMessage
+		if err := json.Unmarshal(data, &msg); err != nil {
+			continue
+		}
+		var name string
+		json.Unmarshal(msg[0], &name)
+		if name == "ready" {
+			return
+		}
+		if name == "exit" {
+			t.Fatal("pane exited before ready")
+		}
+	}
+}
+
+// A peer whose network dies silently stops ponging; the server must reap the
+// stream and release the pane attachment instead of pinning it until TCP
+// retransmission gives up (which blocks reconnects with 409 for minutes).
+func TestTerminalStreamReapsSilentPeer(t *testing.T) {
+	url := keepaliveTestStore(t)
+	silent, _, err := websocket.DefaultDialer.Dial(url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	silent.SetPingHandler(func(string) error { return nil }) // swallow server pings
+	keepaliveReady(t, silent)
+
+	silent.SetReadDeadline(time.Now().Add(3 * time.Second))
+	reaped := false
+	for !reaped {
+		_, _, err := silent.ReadMessage()
+		if err == nil {
+			continue
+		}
+		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+			t.Fatal("server did not reap silent peer: read timed out without a close")
+		}
+		reaped = true // the server closed the stream
+	}
+
+	// The attachment must be released so a fresh viewer can connect.
+	fresh, _, err := websocket.DefaultDialer.Dial(url, nil)
+	if err != nil {
+		t.Fatalf("reconnect after reap: %v", err)
+	}
+	defer fresh.Close()
+	keepaliveReady(t, fresh)
+}
+
+// A healthy peer answers control pings, so the keepalive must not disturb an
+// idle stream that stays interactive across several ping cycles.
+func TestTerminalStreamKeepaliveKeepsHealthyPeer(t *testing.T) {
+	url := keepaliveTestStore(t)
+	live, _, err := websocket.DefaultDialer.Dial(url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	keepaliveReady(t, live)
+
+	// Like a browser's network process, keep reading so control pings are
+	// answered and the stream survives idle periods; gorilla only processes
+	// pings when the application reads.
+	type readResult struct {
+		data []byte
+		err  error
+	}
+	seen := make(chan readResult, 16)
+	live.SetReadDeadline(time.Time{})
+	go func() {
+		for {
+			kind, data, err := live.ReadMessage()
+			if err != nil {
+				seen <- readResult{nil, err}
+				return
+			}
+			if kind == websocket.BinaryMessage {
+				seen <- readResult{data: data}
+			}
+		}
+	}()
+
+	time.Sleep(150 * time.Millisecond) // several ping/pong cycles
+	if err := live.WriteJSON([]any{"stdin", "echo ALIVE\r"}); err != nil {
+		t.Fatal(err)
+	}
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case got := <-seen:
+			if got.err != nil {
+				t.Fatalf("healthy peer dropped: %v", got.err)
+			}
+			if strings.Contains(string(got.data), "ALIVE") {
+				return
+			}
+		case <-timeout:
+			t.Fatal("timed out waiting for ALIVE")
+		}
+	}
+}
 
 func TestTerminalModesAcrossPTYReads(t *testing.T) {
 	for _, step := range []int{1, 2, 3, 4, 5, 6, 7, 8, 17, 256} {
