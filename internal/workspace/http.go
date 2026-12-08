@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"rexweb/internal/vt"
 	"strconv"
@@ -215,12 +216,15 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Browsers answer control pings with pongs automatically, so a peer whose
-	// network died silently stops ponging and is reaped here instead of pinning
-	// the pane attachment (which blocks reconnects with 409) until TCP
-	// retransmission gives up minutes later.
-	ws.SetReadDeadline(time.Now().Add(s.browserKeepaliveTimeout))
-	ws.SetPongHandler(func(string) error { return ws.SetReadDeadline(time.Now().Add(s.browserKeepaliveTimeout)) })
+	// Control pongs keep idle browsers attached. Valid browser messages also
+	// prove the peer is alive, even when a relay handles control frames itself.
+	refreshDeadline := func() error {
+		return ws.SetReadDeadline(time.Now().Add(s.browserKeepaliveTimeout))
+	}
+	if refreshDeadline() != nil {
+		return
+	}
+	ws.SetPongHandler(func(string) error { return refreshDeadline() })
 	keepalive := time.NewTicker(s.browserKeepaliveInterval)
 	defer keepalive.Stop()
 
@@ -228,7 +232,7 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 	pongs := make(chan json.RawMessage, 1)
 	go func() {
 		defer close(done)
-		p.readInput(ws, pongs)
+		p.readInput(ws, pongs, refreshDeadline)
 	}()
 
 	var frame [frameBytes]byte
@@ -238,6 +242,7 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-keepalive.C:
 			if ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)) != nil {
+				log.Print("browser terminal stream: keepalive ping write failed")
 				return
 			}
 		case pong := <-pongs:
@@ -264,10 +269,21 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (p *pane) readInput(ws *websocket.Conn, pongs chan<- json.RawMessage) {
+func (p *pane) readInput(ws *websocket.Conn, pongs chan<- json.RawMessage, refreshDeadline func() error) {
 	for {
 		var message []json.RawMessage
-		if ws.ReadJSON(&message) != nil || len(message) != 2 {
+		if err := ws.ReadJSON(&message); err != nil {
+			var netErr net.Error
+			switch {
+			case errors.As(err, &netErr) && netErr.Timeout():
+				log.Print("browser terminal stream: idle read deadline expired")
+			case !errors.Is(err, net.ErrClosed) && !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway, websocket.CloseNoStatusReceived):
+				// Do not log raw errors: they may include client-controlled data.
+				log.Print("browser terminal stream: input read failed")
+			}
+			return
+		}
+		if len(message) != 2 {
 			return
 		}
 		var kind string
@@ -296,6 +312,9 @@ func (p *pane) readInput(ws *websocket.Conn, pongs chan<- json.RawMessage) {
 			default:
 			}
 		default:
+			return
+		}
+		if refreshDeadline() != nil {
 			return
 		}
 	}

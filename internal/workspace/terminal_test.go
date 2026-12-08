@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os/exec"
 	"strings"
@@ -15,13 +16,15 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+const testBrowserTimeout = 300 * time.Millisecond
+
 // keepaliveTestStore starts a store with one live pane behind /api/terminal
 // and shortens the browser stream keepalive so tests observe it quickly.
 func keepaliveTestStore(t *testing.T) string {
 	t.Helper()
 	store := New("/bin/sh", Sandbox{root: t.TempDir(), host: true})
 	store.browserKeepaliveInterval = 20 * time.Millisecond
-	store.browserKeepaliveTimeout = 100 * time.Millisecond
+	store.browserKeepaliveTimeout = testBrowserTimeout
 	result, err := store.mutate(action{Op: "create"})
 	if err != nil {
 		t.Fatal(err)
@@ -89,65 +92,95 @@ func TestTerminalStreamReapsSilentPeer(t *testing.T) {
 		reaped = true // the server closed the stream
 	}
 
-	// The attachment must be released so a fresh viewer can connect.
-	fresh, _, err := websocket.DefaultDialer.Dial(url, nil)
-	if err != nil {
-		t.Fatalf("reconnect after reap: %v", err)
+	// The socket closes before the handler releases its attachment. Permit a
+	// transient 409 during cleanup, but fail if the pane remains pinned.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		fresh, resp, err := websocket.DefaultDialer.Dial(url, nil)
+		if err == nil {
+			defer fresh.Close()
+			keepaliveReady(t, fresh)
+			return
+		}
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if resp == nil || resp.StatusCode != http.StatusConflict || time.Now().After(deadline) {
+			t.Fatalf("reconnect after reap: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	defer fresh.Close()
-	keepaliveReady(t, fresh)
 }
 
-// A healthy peer answers control pings, so the keepalive must not disturb an
-// idle stream that stays interactive across several ping cycles.
 func TestTerminalStreamKeepaliveKeepsHealthyPeer(t *testing.T) {
+	t.Run("control pongs", func(t *testing.T) { testTerminalActivity(t, false) })
+	t.Run("application heartbeats only", func(t *testing.T) { testTerminalActivity(t, true) })
+}
+
+func testTerminalActivity(t *testing.T, appOnly bool) {
+	t.Helper()
 	url := keepaliveTestStore(t)
 	live, _, err := websocket.DefaultDialer.Dial(url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer live.Close()
+	if appOnly {
+		live.SetPingHandler(func(string) error { return nil })
+	}
 	keepaliveReady(t, live)
 
-	// Like a browser's network process, keep reading so control pings are
-	// answered and the stream survives idle periods; gorilla only processes
-	// pings when the application reads.
-	type readResult struct {
-		data []byte
-		err  error
+	// Keep reading: gorilla processes control frames only while reading. Verify
+	// actual shell output, not the terminal echo of the command we typed.
+	const marker = "REX-KEEPALIVE-OK"
+	result := make(chan error, 1)
+	if err := live.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
 	}
-	seen := make(chan readResult, 16)
-	live.SetReadDeadline(time.Time{})
 	go func() {
+		var output bytes.Buffer
 		for {
 			kind, data, err := live.ReadMessage()
 			if err != nil {
-				seen <- readResult{nil, err}
+				result <- err
 				return
 			}
 			if kind == websocket.BinaryMessage {
-				seen <- readResult{data: data}
+				output.Write(data)
+				if bytes.Contains(output.Bytes(), []byte(marker)) {
+					result <- nil
+					return
+				}
 			}
 		}
 	}()
 
-	time.Sleep(150 * time.Millisecond) // several ping/pong cycles
-	if err := live.WriteJSON([]any{"stdin", "echo ALIVE\r"}); err != nil {
-		t.Fatal(err)
-	}
-	timeout := time.After(5 * time.Second)
+	// In app-only mode, send the same heartbeat as the browser, but never
+	// answer a control ping. Wait longer than the original read deadline.
+	heartbeat := time.NewTicker(20 * time.Millisecond)
+	defer heartbeat.Stop()
+	observe := time.NewTimer(2 * testBrowserTimeout)
+	defer observe.Stop()
+observePeer:
 	for {
 		select {
-		case got := <-seen:
-			if got.err != nil {
-				t.Fatalf("healthy peer dropped: %v", got.err)
+		case err := <-result:
+			t.Fatalf("stream ended before shell command: %v", err)
+		case <-observe.C:
+			break observePeer
+		case <-heartbeat.C:
+			if appOnly {
+				if err := live.WriteJSON([]any{"ping", nil}); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if strings.Contains(string(got.data), "ALIVE") {
-				return
-			}
-		case <-timeout:
-			t.Fatal("timed out waiting for ALIVE")
 		}
+	}
+	if err := live.WriteJSON([]any{"stdin", "printf 'REX-KEEPALIVE-%s\\n' OK\r"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatalf("shell output not observed: %v", err)
 	}
 }
 

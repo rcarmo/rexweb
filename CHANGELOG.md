@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.5 — 2026-12-08
+
+- Keep browser terminals attached while valid input, resize or heartbeat messages are arriving, even if WebSocket control pongs are missing. Silent peers still expire after 45 seconds.
+- Log browser WebSocket keepalive and read failures without logging terminal data.
+- Exercise application-only heartbeats and verify that the shell remains interactive past the read deadline.
+
 ## 0.2.4 — 2026-12-08
 
 - The browser terminal stream now uses server-side WebSocket keepalives (15s control ping, 45s read deadline), matching the native rex streams. A viewer whose network died silently is reaped promptly and releases its pane attachment, so reconnects no longer wait for TCP retransmission to give up (minutes) while a stale 409 pins the pane.
