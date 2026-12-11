@@ -51,7 +51,7 @@ The server is authoritative for terminal query replies. The embedded browser set
 
 The server records bounded OSC 7501 statuses and reported title/pwd using Ghostty callbacks. HTTP session views carry a separate terminal_metadata extension for browser badges, leaving native Rex session-view shapes unchanged. Native program_status/title/pwd read the same metadata. Records and prompt events are cleared on VT reset; process exit and VT failure are reflected in browser state.
 
-Ghostty's bell callback increments a pane-lifetime counter in browser terminal metadata. BEL bytes that terminate OSC sequences do not increment it. The browser marks each unacknowledged pane and prefixes the page title if any pane in the selected session has an unacknowledged bell. This includes bells received without a viewer. Clicking a pane acknowledges only that pane; the browser tab retains the acknowledgement across reloads.
+Ghostty's bell callback increments a pane-lifetime counter in browser terminal metadata. BEL bytes that terminate OSC sequences do not increment it. The browser marks each unacknowledged pane and prefixes the page title if any pane in the selected session has an unacknowledged bell. This includes bells received without a viewer. Clicking a pane acknowledges only that pane. The browser retains the acknowledgement across reloads and reopened tabs when site storage is available.
 
 Default supported shells receive OSC 133 PS1 hooks. Browser Previous/Next prompt navigation uses the client's core marks, temporarily reading core scroll positions and restoring the live viewport before updating external scroll state. No shell input is emitted.
 

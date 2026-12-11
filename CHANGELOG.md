@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.8 — 2026-12-11
+
+- Remember dismissed pane bells across reopened browser tabs. Reopening a pane running an app such as `btop` no longer brings back an old bell. New rings, including those missed while disconnected, still appear.
+
 ## 0.2.7 — 2026-12-11
 
 - After one successful HTTPS Basic login, use a secure 12-hour browser session cookie for page requests and terminal reconnects. This avoids repeated prompts when Safari stops sending Basic credentials. Host and Origin checks are unchanged.

@@ -318,7 +318,14 @@ try {
  await page.waitForFunction(()=>document.querySelector('.pane-label')?.textContent==='bell-check-title');
  assert(await leftBell.isHidden()&&await rightBell.isHidden()&&!(await page.title()).startsWith('🔔'),
   'reloading restored an acknowledged bell');
- console.log('Bell checks passed: OSC terminators stay silent, real bells are pane-scoped, and missed bells survive disconnect.');
+ const reopened=await page.context().newPage();
+ try {
+  await reopened.goto(workspaceURL);
+  await reopened.waitForFunction(()=>document.querySelector('.pane-label')?.textContent==='bell-check-title');
+  assert(await reopened.locator('.pane-bell:not([hidden])').count()===0&&!(await reopened.title()).startsWith('🔔'),
+   'reopening the workspace in a fresh tab restored an acknowledged bell');
+ } finally { await reopened.close(); }
+ console.log('Bell checks passed: OSC terminators stay silent, missed bells survive disconnect, and acknowledged bells stay cleared in new tabs.');
  await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:false});
  await checkReplay(page,`http://${address}`);
  await checkAlternateScreen(page,`http://${address}`);

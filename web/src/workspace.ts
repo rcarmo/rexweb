@@ -230,18 +230,35 @@ function renderBells() {
   }
 }
 
+function storedBellCount(value: string | null): number {
+  const count = Number(value);
+  return Number.isSafeInteger(count) && count > 0 ? count : 0;
+}
+
+function acknowledgedBell(id: string): number {
+  const key = bellKey(id);
+  let seen = acknowledgedBells.get(id);
+  let legacy = 0;
+  if (seen === undefined) {
+    // Recover acknowledgements from tabs opened before browser-wide storage.
+    try { legacy = storedBellCount(sessionStorage.getItem(key)); } catch { /* Storage is optional. */ }
+    seen = legacy;
+  }
+  try {
+    const saved = storedBellCount(localStorage.getItem(key));
+    seen = Math.max(seen, saved);
+    if (legacy > saved) localStorage.setItem(key, String(legacy));
+  } catch { /* Keep the watermark in memory if storage is unavailable. */ }
+  acknowledgedBells.set(id, seen);
+  return seen;
+}
+
 function updateBells(next: View | null) {
   pendingBells.clear();
   // Use the server's pane-lifetime counters, even for panes whose terminal
   // isn't mounted. Neither replay nor unrelated metadata can create a bell.
   for (const [id, { bell_count: count }] of Object.entries(next?.terminal_metadata ?? {})) {
-    if (!count) continue;
-    if (!acknowledgedBells.has(id)) {
-      let seen = 0;
-      try { seen = Number(sessionStorage.getItem(bellKey(id))) || 0; } catch { /* Storage is optional. */ }
-      acknowledgedBells.set(id, seen);
-    }
-    if (count > acknowledgedBells.get(id)!) pendingBells.set(id, count);
+    if (count && count > acknowledgedBell(id)) pendingBells.set(id, count);
   }
   renderBells();
 }
@@ -249,9 +266,13 @@ function updateBells(next: View | null) {
 function acknowledgeBell(id: string) {
   const count = pendingBells.get(id);
   if (count === undefined) return;
-  acknowledgedBells.set(id, count);
-  // Keep the acknowledgement across reloads in this tab, not other tabs.
-  try { sessionStorage.setItem(bellKey(id), String(count)); } catch { /* Keep it in memory. */ }
+  const seen = Math.max(count, acknowledgedBell(id));
+  acknowledgedBells.set(id, seen);
+  // A new tab viewing the same pane must not re-alert for an old bell.
+  const key = bellKey(id);
+  try { localStorage.setItem(key, String(seen)); } catch {
+    try { sessionStorage.setItem(key, String(seen)); } catch { /* Keep it in memory. */ }
+  }
   pendingBells.delete(id);
   renderBells();
 }
