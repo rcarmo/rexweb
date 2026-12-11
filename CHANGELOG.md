@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.7 — 2026-12-11
+
+- After one successful HTTPS Basic login, use a secure 12-hour browser session cookie for page requests and terminal reconnects. This avoids repeated prompts when Safari stops sending Basic credentials. Host and Origin checks are unchanged.
+
 ## 0.2.6 — 2026-12-11
 
 - Restore alternate-screen mode when replaying truncated pane output. On returning to the browser or reconnecting, ask the running terminal app to redraw its screen without restarting it.

@@ -1,4 +1,5 @@
 import { checkUploads } from "./upload-browser-checks";
+import { checkWebAuth } from "./web-auth-browser";
 import { checkViewport } from "./viewport-browser-checks";
 import { checkReplay } from "./replay-browser-checks";
 import { checkAlternateScreen } from "./alternate-screen-browser-checks";
@@ -324,6 +325,7 @@ try {
  await checkRenderer(page);
  await checkGPU(page);
  await checkBidi(page);
+ await checkWebAuth();
  await checkUploads();
  assert(!errors.length,"browser exceptions: "+errors.join("; "));
  console.log("Browser smoke passed: mobile/desktop paste, bracketed paste, Unicode chunking, IME, focused-pane routing; one shared keyboard; no page exceptions.");

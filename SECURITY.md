@@ -15,12 +15,13 @@ The service refuses root. Use a dedicated account for shared access. The systemd
 ## Listeners
 
 - The local Unix socket is 0600 in an owner-controlled 0700 directory. Its lifetime lock prevents competing instances from replacing it. The socket exposes the native Rex API; possession of it is service access.
-- Web TCP defaults to loopback. Non-loopback web binds require a private password file, explicit external origin and TLS, or explicit HTTP opt-in for a trusted TLS-terminating proxy. HTTP Basic authentication covers static assets, APIs and WebSocket handshakes. Use long random passwords. Password rotation requires a restart.
+- Web TCP defaults to loopback. Non-loopback web binds require a private password file, explicit external origin and TLS, or explicit HTTP opt-in for a trusted TLS-terminating proxy. Static assets, APIs and WebSocket handshakes require Basic credentials or a valid HTTPS session when a password is configured. Use long random passwords. Password rotation requires a restart.
+- A successful HTTPS Basic login on the entry page issues a host-only `Secure`, `HttpOnly`, `SameSite=Lax` cookie scoped to `-base-path`. It contains no password. Sessions expire after 12 hours or a service restart and are not accepted on plain HTTP. Use a dedicated hostname: browsers do not scope cookies by port.
 - Web requests enforce Host; mutations and terminal upgrades also require the exact matching HTTP(S) Origin. Browser terminal routes are allowlisted. Cross-origin native browser requests are rejected.
 - Native TCP is opt-in. Non-loopback binds require `-allow-anonymous`. This endpoint has no password authentication and grants all reachable clients service access, even if TLS is enabled. Restrict it with SSH or a trusted VPN/firewall. TLS alone supplies transport encryption, not client authorisation.
 - Loopback TCP is accessible to other accounts on the machine. Configure a web password even locally when that matters; use only the private Unix socket for native access on a shared host.
 
-Do not expose an anonymous Rex endpoint to the public internet. Reverse proxies must preserve Host, Origin and Authorization, support WebSocket upgrades and prevent unauthorised bypass. The service never trusts X-Forwarded-* identity headers.
+Do not expose an anonymous Rex endpoint to the public internet. Reverse proxies must preserve Host, Origin, Authorization and cookies, support WebSocket upgrades and prevent unauthorised bypass. The service never trusts X-Forwarded-* identity headers.
 
 Terminal output is untrusted. Keep the pinned Ghostty security fixes. Do not log terminal input/output, passwords, authentication headers or reconnect/data tickets. Native tickets are one-use, expire after 60 seconds and are bound to a live control connection.
 

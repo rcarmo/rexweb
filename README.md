@@ -202,7 +202,9 @@ rexweb -mode web -listen 0.0.0.0:8443 \
   -tls-cert /private/config/fullchain.pem -tls-key /private/config/key.pem
 ```
 
-Log in as `rexweb` with the password in the file. Use a valid certificate for the external hostname. Host and Origin checks use the exact `-public-url`. Certificate/password files are read at startup; restart after rotating them. `-allow-insecure-http` permits a remote HTTP listener only when explicitly selected; use it behind a trusted TLS-terminating proxy that preserves Host, Origin and Authorization and proxies WebSocket upgrades. Forwarded identity headers are never trusted.
+Log in as `rexweb` with the password in the file. A successful HTTPS login sets a 12-hour browser cookie so page requests and terminal reconnects do not depend on the browser resending Basic credentials. Restarting rexweb invalidates existing cookies. Basic authentication still works for clients that do not use cookies.
+
+Use a valid certificate and a dedicated hostname. Host and Origin checks use the exact `-public-url`. Certificate and password files are read at startup; restart after rotating them. `-allow-insecure-http` permits a remote HTTP listener only when explicitly selected. Use it behind a trusted TLS-terminating proxy, set `-public-url` to the external HTTPS origin, and preserve Host, Origin, Authorization, cookies and WebSocket upgrades. Forwarded identity headers are never trusted.
 
 Native Rex has no password authentication. Non-loopback native TCP requires `-allow-anonymous`, which grants every reachable client full service access. Bind it only on a trusted VPN with access controls; prefer SSH. `-tls-cert` and `-tls-key` enable TLS on both TCP listeners when supplied, but TLS alone does not authenticate native clients. Never expose anonymous native Rex to the public internet.
 

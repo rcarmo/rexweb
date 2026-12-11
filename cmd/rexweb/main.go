@@ -4,8 +4,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"errors"
 	"flag"
 	"fmt"
@@ -197,7 +195,7 @@ func webHandler(o options, store *workspace.Store, assets fs.FS, password string
 	if basePath != "/" {
 		handler = http.StripPrefix(strings.TrimSuffix(basePath, "/"), mux)
 	}
-	expected := sha256.Sum256([]byte(password))
+	auth := newWebAuth(password)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
@@ -223,14 +221,10 @@ func webHandler(o options, store *workspace.Store, assets fs.FS, password string
 			http.Error(w, "unexpected Host", 403)
 			return
 		}
-		if password != "" {
-			user, pass, ok := r.BasicAuth()
-			got := sha256.Sum256([]byte(pass))
-			if !ok || user != "rexweb" || subtle.ConstantTimeCompare(got[:], expected[:]) != 1 {
-				w.Header().Set("WWW-Authenticate", `Basic realm="rexweb", charset="UTF-8"`)
-				http.Error(w, "authentication required", 401)
-				return
-			}
+		// Use the configured external scheme behind a trusted TLS proxy.
+		// Forwarded headers don't enable HTTPS cookie authentication.
+		if password != "" && !auth.authorize(w, r, basePath, strings.HasPrefix(expectedOrigin, "https://")) {
+			return
 		}
 		if basePath != "/" && !strings.HasPrefix(r.URL.Path, basePath) {
 			http.NotFound(w, r)
