@@ -138,6 +138,33 @@ func TestRepliesAndMetadata(t *testing.T) {
 	}
 }
 
+func TestBellCountUsesParsedEvents(t *testing.T) {
+	state, err := testEngine(t).NewTerminal(context.Background(), 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	for _, step := range []struct {
+		output string
+		bells  uint64
+	}{
+		{"plain output\r\n", 0},
+		{"\x1b]0;title", 0},
+		{"\x07", 0}, // Finishes the OSC title across two feeds.
+		{"\x1b]133;A\x07\x1b]7501;state=working:id=task\x07", 0},
+		{"\x07", 1},
+		{"\x1b]0;new title\x07\x07", 2}, // One terminator, then a real bell.
+		{"\x1bc", 2},                    // A terminal reset does not replay or forget bells.
+	} {
+		if _, err := state.Feed([]byte(step.output)); err != nil {
+			t.Fatal(err)
+		}
+		if got := state.Info().BellCount; got != step.bells {
+			t.Fatalf("after %q: bell count %d, want %d", step.output, got, step.bells)
+		}
+	}
+}
+
 func TestProgramReports(t *testing.T) {
 	engine := testEngine(t)
 	state, err := engine.NewTerminal(context.Background(), 40, 5)

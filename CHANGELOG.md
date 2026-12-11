@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.6 — 2026-12-11
+
+- Restore alternate-screen mode when replaying truncated pane output. On returning to the browser or reconnecting, ask the running terminal app to redraw its screen without restarting it.
+- Show a bell in the pane and browser title only when Ghostty reports a real bell. Rings missed while disconnected appear on return. Click the ringing pane to clear its indicator without clearing other panes.
+
 ## 0.2.5 — 2026-12-08
 
 - Keep browser terminals attached while valid input, resize or heartbeat messages are arriving, even if WebSocket control pongs are missing. Silent peers still expire after 45 seconds.

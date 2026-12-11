@@ -23,7 +23,7 @@ interface WorkspaceWindow {
   layers: { kind: string; layout: Layout | null; blocks: Block[] | null }[] | null;
 }
 
-interface TerminalMetadata { title:string; pwd:string; revision:number; state:string; app?:string; message?:string; status_title?:string; progress?:number; }
+interface TerminalMetadata { title:string; pwd:string; revision:number; state:string; app?:string; message?:string; status_title?:string; progress?:number; bell_count?:number; }
 interface View extends Session {
   terminal_metadata?:Record<string,TerminalMetadata>;
   revision: number;
@@ -47,7 +47,12 @@ const actionDialog = document.querySelector<HTMLDialogElement>("#action-dialog")
 const actionName = document.querySelector<HTMLInputElement>("#action-name")!;
 const appearance = matchMedia("(prefers-color-scheme: dark)");
 
-const panes = new Map<string, { element: HTMLElement; terminal?: WebTerminal }>();
+const panes = new Map<string, { element: HTMLElement; bell: HTMLElement; terminal?: WebTerminal }>();
+const baseTitle = document.title;
+const bellIcon = "🔔";
+const pendingBells = new Map<string, number>();
+const acknowledgedBells = new Map<string, number>();
+const bellKey = (id: string) => `rexweb:bell-ack:${new URL(document.baseURI).pathname}:${id}`;
 const rendererChoice = new URLSearchParams(location.search).get('renderer') === 'webgpu' ? 'webgpu' : 'canvas';
 const bidiEnabled = new URLSearchParams(location.search).get('bidi') === '1';
 function chooseBidi() {
@@ -216,7 +221,42 @@ async function api<T>(path: string, body?: Record<string, unknown>): Promise<T> 
   return response.json();
 }
 
-function updateMetadata(next:View) {
+function renderBells() {
+  const title = pendingBells.size ? `${bellIcon} ${baseTitle}` : baseTitle;
+  if (document.title !== title) document.title = title;
+  for (const [id, pane] of panes) {
+    const hidden = !pendingBells.has(id);
+    if (pane.bell.hidden !== hidden) pane.bell.hidden = hidden;
+  }
+}
+
+function updateBells(next: View | null) {
+  pendingBells.clear();
+  // Use the server's pane-lifetime counters, even for panes whose terminal
+  // isn't mounted. Neither replay nor unrelated metadata can create a bell.
+  for (const [id, { bell_count: count }] of Object.entries(next?.terminal_metadata ?? {})) {
+    if (!count) continue;
+    if (!acknowledgedBells.has(id)) {
+      let seen = 0;
+      try { seen = Number(sessionStorage.getItem(bellKey(id))) || 0; } catch { /* Storage is optional. */ }
+      acknowledgedBells.set(id, seen);
+    }
+    if (count > acknowledgedBells.get(id)!) pendingBells.set(id, count);
+  }
+  renderBells();
+}
+
+function acknowledgeBell(id: string) {
+  const count = pendingBells.get(id);
+  if (count === undefined) return;
+  acknowledgedBells.set(id, count);
+  // Keep the acknowledgement across reloads in this tab, not other tabs.
+  try { sessionStorage.setItem(bellKey(id), String(count)); } catch { /* Keep it in memory. */ }
+  pendingBells.delete(id);
+  renderBells();
+}
+
+function updateMetadata(next: View) {
   for(const [id,metadata] of Object.entries(next.terminal_metadata??{})){
     const pane=panes.get(id);if(!pane)continue;
     const label=pane.element.querySelector<HTMLElement>('.pane-label');
@@ -260,6 +300,7 @@ function applyWorkspace({ sessions, view: next }: WorkspaceSnapshot) {
     render();
   }
   if (next) updateMetadata(next);
+  updateBells(next);
   status.textContent = next ? "" : "Create or select a session.";
 }
 
@@ -315,8 +356,15 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
     title.className = "pane-title";
     const label = document.createElement("span");
     label.className = "pane-label";
+    const bell = document.createElement("span");
+    bell.className = "pane-bell";
+    bell.hidden = !pendingBells.has(id);
+    bell.textContent = bellIcon;
+    bell.setAttribute("role", "img");
+    bell.setAttribute("aria-label", "Unread terminal bell");
+    bell.title = "Terminal bell — click this pane to clear";
     const badge=document.createElement('span');badge.className='pane-status';badge.hidden=true;
-    title.append(icon("terminal"), label, badge);
+    title.append(icon("terminal"), label, bell, badge);
     const actions = document.createElement("div");
     actions.className = "pane-actions";
     for (const [op, name, glyph] of [
@@ -340,8 +388,9 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
     viewport.append(terminal);
     element.append(header, viewport);
     workspace.append(element);
-    pane = { element };
+    pane = { element, bell };
     panes.set(id, pane);
+    element.addEventListener("click", () => acknowledgeBell(id), true);
     element.addEventListener("pointerdown", (event) => {
       if ((event.target as Element).closest("button")) return;
       if (event.pointerType === "mouse") panes.get(id)?.terminal?.focus(true);
@@ -725,3 +774,4 @@ appearance.addEventListener("change", () => {
 render();
 void refresh();
 setInterval(() => { if (!document.hidden) void refresh(); }, 1500);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) void refresh(); });

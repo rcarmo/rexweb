@@ -106,11 +106,12 @@ type Prompt struct {
 	ExitCode *int32 `json:"exit_code,omitempty"`
 }
 type Info struct {
-	Title    string   `json:"title"`
-	PWD      string   `json:"pwd"`
-	Revision uint64   `json:"revision"`
-	Records  []Status `json:"records"`
-	Prompts  []Prompt `json:"prompts"`
+	Title     string   `json:"title"`
+	PWD       string   `json:"pwd"`
+	Revision  uint64   `json:"revision"`
+	BellCount uint64   `json:"bell_count,omitempty"`
+	Records   []Status `json:"records"`
+	Prompts   []Prompt `json:"prompts"`
 }
 
 type State struct {
@@ -153,6 +154,10 @@ func (e *Engine) NewTerminal(ctx context.Context, cols, rows uint32) (_ *State, 
 	}).Export("reset")
 	host.NewFunctionBuilder().WithFunc(s.decodePNG).Export("decode_png")
 	host.NewFunctionBuilder().WithFunc(s.writePTY).Export("write_pty")
+	host.NewFunctionBuilder().WithFunc(func(context.Context, api.Module, uint32, uint32) {
+		s.info.BellCount++
+		s.info.Revision++
+	}).Export("bell")
 	host.NewFunctionBuilder().WithFunc(s.programStatus).Export("program_status")
 	host.NewFunctionBuilder().WithFunc(s.semanticPrompt).Export("semantic_prompt")
 	host.NewFunctionBuilder().WithFunc(func(context.Context, api.Module, uint32, uint32) { s.dirtyTitle = true }).Export("title_changed")
@@ -220,7 +225,7 @@ func (e *Engine) NewTerminal(ctx context.Context, cols, rows uint32) (_ *State, 
 	if err != nil {
 		return nil, err
 	}
-	for export, option := range map[string]string{"install_write": "WRITE_PTY", "install_reset": "RESET", "install_status": "PROGRAM_STATUS", "install_prompt": "SEMANTIC_PROMPT", "install_title": "TITLE_CHANGED", "install_pwd": "PWD_CHANGED", "install_size": "SIZE"} {
+	for export, option := range map[string]string{"install_write": "WRITE_PTY", "install_bell": "BELL", "install_reset": "RESET", "install_status": "PROGRAM_STATUS", "install_prompt": "SEMANTIC_PROMPT", "install_title": "TITLE_CHANGED", "install_pwd": "PWD_CHANGED", "install_size": "SIZE"} {
 		values, err := s.shim.ExportedFunction(export).Call(ctx)
 		if err != nil || len(values) != 1 || uint32(values[0]) == ^uint32(0) {
 			return nil, fmt.Errorf("install VT callback %s: %v", export, err)
@@ -488,6 +493,23 @@ func (s *State) Feed(data []byte) ([]byte, error) {
 		return nil, s.callbackErr
 	}
 	return append([]byte(nil), s.replies...), s.callbackErr
+}
+
+// AlternateScreen reports whether the pane is using Ghostty's alternate buffer.
+func (s *State) AlternateScreen() (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false, errors.New("VT terminal closed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	alternate, err := s.abi.value("GhosttyTerminalScreen", "ALTERNATE")
+	if err != nil {
+		return false, err
+	}
+	active, err := s.get32(ctx, "ACTIVE_SCREEN")
+	return uint64(active) == alternate, err
 }
 
 // MouseModes returns the enabled DEC modes used by the browser mouse encoder.

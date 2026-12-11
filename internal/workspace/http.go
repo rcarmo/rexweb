@@ -306,6 +306,11 @@ func (p *pane) readInput(ws *websocket.Conn, pongs chan<- json.RawMessage, refre
 				size.Height < 1 || size.Height > 500 || size.CellWidth < 0 || size.CellWidth > 1024 || size.CellHeight < 0 || size.CellHeight > 1024 || p.resizeCells(size.Width, size.Height, size.CellWidth, size.CellHeight) != nil {
 				return
 			}
+		case "redraw":
+			if string(message[1]) != "null" {
+				return
+			}
+			p.redrawAlternateScreen()
 		case "ping":
 			select {
 			case pongs <- message[1]:

@@ -42,6 +42,8 @@ type pane struct {
 	lagging  bool
 	finished bool
 
+	lastRedraw time.Time
+
 	// cached metadata for the periodic browser poll; recomputed only when the
 	// authoritative VT revision or exit state changes.
 	cachedMeta     fields
@@ -53,6 +55,7 @@ type pane struct {
 type attachment struct {
 	Offset     int64    `json:"offset"`
 	Reset      bool     `json:"reset"`
+	AltScreen  bool     `json:"alternate_screen,omitempty"`
 	MouseModes []uint16 `json:"mouse_modes,omitempty"`
 	replay     []byte
 	live       chan paneUpdate
@@ -268,22 +271,22 @@ func (p *pane) attachViewer(offset int64, consumer string, browser bool) (attach
 	replay := make([]byte, p.end-offset)
 	p.copyHistory(replay, offset)
 	a := attachment{Offset: offset, Reset: reset, replay: replay, exited: p.finished, size: p.size}
-	if browser && reset && oldest > 0 && !p.finished && p.state != nil && p.stateErr == nil {
-		// Startup DECSET bytes may have aged out while the app still uses
-		// mouse reporting. Snapshot the state at the end of this replay.
-		a.MouseModes, _ = p.state.MouseModes()
+	if browser && reset && oldest > 0 && p.state != nil && p.stateErr == nil {
+		// The bytes that entered the alternate screen or enabled mouse
+		// reporting may have aged out. Retain the authoritative modes.
+		a.AltScreen, _ = p.state.AlternateScreen()
+		if !p.finished {
+			a.MouseModes, _ = p.state.MouseModes()
+		}
 	}
 	if !p.finished {
 		if browser {
 			a.wake = make(chan struct{}, 1)
 			p.browser = a.wake
-			if reset && oldest > 0 && p.file != nil {
-				// Retained output can start halfway through a TUI's incremental
-				// frame. Ask the foreground job (not merely the shell) to redraw.
-				// The viewer is registered first so that repaint bytes follow replay.
-				if group, err := unix.IoctlGetInt(int(p.file.Fd()), unix.TIOCGPGRP); err == nil && group > 0 {
-					_ = unix.Kill(-group, unix.SIGWINCH)
-				}
+			if reset && oldest > 0 {
+				// Repaint after truncated incremental output. The viewer is
+				// already registered, so repaint bytes follow the replay.
+				p.redrawLocked()
 			}
 		} else {
 			a.live = make(chan paneUpdate, 32)
@@ -291,6 +294,32 @@ func (p *pane) attachViewer(offset int64, consumer string, browser bool) (attach
 		}
 	}
 	return a, nil
+}
+
+// redrawAlternateScreen handles a browser returning to an attached TUI.
+// A normal shell does not need a signal just because its browser gained focus.
+func (p *pane) redrawAlternateScreen() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.finished || p.state == nil || p.stateErr != nil {
+		return
+	}
+	if alternate, err := p.state.AlternateScreen(); err == nil && alternate {
+		p.redrawLocked()
+	}
+}
+
+// redrawLocked notifies the PTY's foreground job, never a browser-supplied PID.
+// A visibility change, focus, and pageshow can arrive together.
+func (p *pane) redrawLocked() {
+	if p.file == nil || time.Since(p.lastRedraw) < 200*time.Millisecond {
+		return
+	}
+	if group, err := unix.IoctlGetInt(int(p.file.Fd()), unix.TIOCGPGRP); err == nil && group > 0 {
+		if unix.Kill(-group, unix.SIGWINCH) == nil {
+			p.lastRedraw = time.Now()
+		}
+	}
 }
 
 func wakeViewer(wake chan struct{}) {
@@ -442,6 +471,9 @@ func (p *pane) metadataSummary() fields {
 		info = p.state.Info()
 	}
 	result := fields{"title": info.Title, "pwd": info.PWD, "revision": info.Revision, "state": ""}
+	if info.BellCount != 0 {
+		result["bell_count"] = info.BellCount
+	}
 	priority := map[string]int{"idle": 1, "done": 2, "working": 3, "blocked": 4, "error": 5}
 	var selected vt.Status
 	rank := 0

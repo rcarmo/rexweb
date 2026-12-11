@@ -93,6 +93,7 @@ button:disabled:hover { background: transparent; }
 .pane-title { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .pane-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .pane-title .icon { width: 16px; height: 16px; }
+.pane-bell { flex-shrink: 0; font-size: 13px; }
 .pane-actions { display: flex; gap: 1px; }
 .pane-actions .icon-button { width: 25px; height: 25px; padding: 4px; opacity: .55; }
 .pane:hover .pane-actions .icon-button, .pane:focus-within .pane-actions .icon-button { opacity: 1; }

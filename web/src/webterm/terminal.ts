@@ -19,7 +19,6 @@ const STDIN_BATCH_DELAY_MS = 10;
 /** Flush stdin batch when it gets large (e.g. paste) */
 const STDIN_BATCH_MAX_CHARS = 8192;
 
-const BELL_EMOJI = "🔔";
 
 /** Shared Ghostty WASM load, including concurrent pane mounts. */
 let sharedGhostty: Promise<Ghostty> | null = null;
@@ -561,9 +560,6 @@ class WebTerminal {
   private resumeButton?: HTMLButtonElement;
   private ready = false;
   private exited = false;
-  private baseTitle: string;
-  private bellActive = false;
-  private routeKey: string;
 
   private constructor(
     container: HTMLElement,
@@ -572,8 +568,6 @@ class WebTerminal {
     fitAddon: FitAddon,
     fontFamily: string,
     fontSize: number,
-    routeKey: string,
-    baseTitle: string,
     private readonly autofocus: boolean,
   ) {
     this.element = container;
@@ -582,8 +576,6 @@ class WebTerminal {
     this.fitAddon = fitAddon;
     this.fontFamily = fontFamily;
     this.fontSize = fontSize;
-    this.routeKey = routeKey;
-    this.baseTitle = baseTitle;
   }
 
   /** Register an event listener that will be removed on dispose */
@@ -595,46 +587,6 @@ class WebTerminal {
   ): void {
     target.addEventListener(type, handler, options);
     this.boundHandlers.push({ target, type, handler, options });
-  }
-
-  private bellStorageKey(): string | null {
-    if (!this.routeKey) {
-      return null;
-    }
-    return `webterm:bell:${this.routeKey}`;
-  }
-
-  private bellSuppressUntil = 0;
-
-  private setBellActive(): void {
-    // Suppress bells briefly after returning to the tab so that
-    // buffered output processed on visibility change doesn't
-    // immediately re-trigger the indicator we just cleared.
-    if (Date.now() < this.bellSuppressUntil) return;
-
-    if (!this.bellActive) {
-      this.bellActive = true;
-      document.title = `${BELL_EMOJI} ${this.baseTitle}`;
-    }
-    const key = this.bellStorageKey();
-    if (key) {
-      localStorage.setItem(key, String(Date.now()));
-    }
-  }
-
-  private clearBellState(): void {
-    // Suppress further bells for a short window so that buffered
-    // output arriving right after focus doesn't re-set the indicator.
-    this.bellSuppressUntil = Date.now() + 1000;
-
-    const key = this.bellStorageKey();
-    if (key) {
-      localStorage.removeItem(key);
-    }
-    // The previous pane may have owned the title's bell before it was
-    // unmounted. A newly focused pane must clear that stale indicator too.
-    this.bellActive = false;
-    document.title = this.baseTitle;
   }
 
   /** Create and initialize a WebTerminal instance */
@@ -677,14 +629,6 @@ class WebTerminal {
     };
     await terminal.openAsync(container);
 
-    const routeKey =
-      container.dataset.sessionRouteKey ??
-      new URLSearchParams(window.location.search).get("route_key") ??
-      "";
-    const rawTitle = container.dataset.sessionName?.trim() || document.title;
-    const baseTitle = rawTitle.startsWith(`${BELL_EMOJI} `)
-      ? rawTitle.slice(BELL_EMOJI.length + 1)
-      : rawTitle;
     const instance = new WebTerminal(
       container,
       wsUrl,
@@ -692,8 +636,6 @@ class WebTerminal {
       fitAddon,
       fontFamily,
       fontSize,
-      routeKey,
-      baseTitle,
       config.autofocus ?? true,
     );
     instance.uploadHandler=config.uploadFile;
@@ -740,17 +682,7 @@ class WebTerminal {
     // Handle terminal input
     this.terminal.onData((data) => {
       if (!this.ready) return;
-      this.clearBellState();
       this.sendStdin(data);
-    });
-
-    this.terminal.onBell(() => {
-      if (this.ready) this.setBellActive();
-    });
-
-    // Clear bell on any mouse interaction with the terminal
-    this.addTrackedListener(this.element, "mousedown", () => {
-      if (this.bellActive) this.clearBellState();
     });
 
     // Handle resize
@@ -890,36 +822,28 @@ class WebTerminal {
     }, () => this.pauseViewer());
     // Connect WebSocket
     this.connect();
-    if (document.hasFocus()) {
-      this.clearBellState();
-    }
 
-    const restoreFocus = () => {
-      if (!this.autofocus && !this.element.contains(document.activeElement)) return;
-      this.clearBellState();
-      this.focus();
+    const restorePresentation = () => {
+      if (document.hidden) return;
+      this.fit();
+      this.terminal.refresh();
+      // A quiet TUI may not send another full frame on its own. Repaint the
+      // local canvas and ask the attached foreground job to redraw as well.
+      if (this.ready) this.send(["redraw", null]);
+      else this.connect();
+      if (this.autofocus || this.element.contains(document.activeElement)) this.focus();
     };
 
-    // Focus terminal when returning to the tab
     this.addTrackedListener(document, "visibilitychange", () => {
-      if (document.hidden) {
-        this.stopHeartbeatWatchdog();
-      } else {
+      if (document.hidden) this.stopHeartbeatWatchdog();
+      else {
         if (this.ready) this.startHeartbeatWatchdog();
-        else this.connect();
-        restoreFocus();
+        restorePresentation();
       }
     });
-
-    // Restore focus when browser window regains focus
-    this.addTrackedListener(window, "focus", () => {
-      restoreFocus();
-    });
-
+    this.addTrackedListener(window, "focus", restorePresentation);
     // Safari can restore tabs via bfcache without a focus event.
-    this.addTrackedListener(window, "pageshow", () => {
-      restoreFocus();
-    });
+    this.addTrackedListener(window, "pageshow", restorePresentation);
   }
 
   private setupTouchSelection(): void {
@@ -1199,17 +1123,19 @@ class WebTerminal {
     const [kind, payload] = JSON.parse(data) as [string, unknown];
     switch (kind) {
       case "stream": {
-        const stream = payload as { offset: number; reset: boolean; mouse_modes?: number[] };
+        const stream = payload as { offset: number; reset: boolean; alternate_screen?: boolean; mouse_modes?: number[] };
         this.streamEpoch++;
         this.ready = false;
         if (stream.reset && this.streamOffset !== undefined)
           this.terminal.reset();
         this.streamOffset = stream.offset;
-        // Seed reporting before truncated replay. Replayed mode changes
-        // still take effect in order, and a partial VT sequence at the end
-        // of replay runs into live bytes without a synthetic write in between.
-        if (stream.reset && stream.mouse_modes?.length) {
-          this.terminal.write(`\x1b[?${stream.mouse_modes.join(";")}h`);
+        // Seed the alternate buffer and mouse reporting before truncated
+        // replay. Don't count these synthetic bytes or interrupt a partial
+        // sequence between retained and live bytes.
+        if (stream.reset) {
+          const modes = [...(stream.mouse_modes ?? [])];
+          if (stream.alternate_screen) modes.unshift(1049);
+          if (modes.length) this.terminal.write(`\x1b[?${modes.join(";")}h`);
         }
         break;
       }
@@ -1223,6 +1149,7 @@ class WebTerminal {
             this.socket?.readyState !== WebSocket.OPEN
           )
             return;
+          this.fit();
           this.ready = true;
           this.reconnectAttempts = 0;
           this.element.classList.add("-connected");
@@ -1232,6 +1159,7 @@ class WebTerminal {
           const { cols, rows } = this.terminal;
           if (this.isValidSize(cols, rows))
             this.send(["resize", { width: cols, height: rows, cell_width:Math.round(this.terminal.renderer?.charWidth??0),cell_height:Math.round(this.terminal.renderer?.charHeight??0) }]);
+          if (!document.hidden) this.send(["redraw", null]);
           if (this.autofocus) this.focus();
         });
         break;
@@ -1546,7 +1474,6 @@ class WebTerminal {
   /** Restore focus after workspace navigation or a dialog closes. */
   focus(activate = false): void {
     if (this.disposed) return;
-    this.clearBellState();
     if (this.mobileKeyboard) this.mobileKeyboard.focus();
     else {
       this.updateInputPosition();

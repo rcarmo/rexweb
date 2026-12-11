@@ -1,6 +1,7 @@
 import { checkUploads } from "./upload-browser-checks";
 import { checkViewport } from "./viewport-browser-checks";
 import { checkReplay } from "./replay-browser-checks";
+import { checkAlternateScreen } from "./alternate-screen-browser-checks";
 import { checkRenderer } from "./renderer-browser-checks";
 import { checkGPU } from "./gpu-browser-checks";
 import { checkBidi } from "./bidi-browser-checks";
@@ -261,23 +262,65 @@ try {
  await page.locator('#action-name').fill('Named tab');
  await page.getByRole('button',{name:'Save name',exact:true}).click();
  await page.waitForFunction(()=>document.querySelector('.window-tab')?.textContent==='Named tab');
- await page.waitForTimeout(1100); // Suppression covers buffered output just after focus.
+ await page.getByRole('button',{name:'Split right',exact:true}).first().click();
+ await page.waitForFunction(()=>document.querySelectorAll('.webterm-terminal.-connected').length===2);
+ const leftHeader=panes.nth(0).locator('.pane-header');
+ const rightHeader=panes.nth(1).locator('.pane-header');
+ const leftBell=leftHeader.locator('.pane-bell');
+ const rightBell=rightHeader.locator('.pane-bell');
+ await rightHeader.locator('.pane-label').click();
+ await leftHeader.locator('.pane-label').click();
+ await typeMobile("sleep 1.2; printf '\\033]0;bell-check-title\\007\\033]7501;state=working:id=bell-check\\007'\r");
+ await page.waitForFunction(()=>document.querySelector('.pane-label')?.textContent==='bell-check-title');
+ assert(await leftBell.isHidden()&&await rightBell.isHidden()&&!(await page.title()).startsWith('🔔'),
+  'BEL-terminated title/status updates rang a bell');
+
  await typeMobile("printf '\\007'\r");
- await page.waitForFunction(()=>document.title.startsWith('🔔'));
- await page.getByRole('button',{name:'New tab',exact:true}).click();
- await page.waitForSelector('.webterm-terminal.-connected');
- await page.waitForFunction(()=>!document.title.startsWith('🔔'));
- await page.evaluate(async()=>{
-  const session=new URL(location.href).searchParams.get('session');
-  const {view}=await (await fetch('api/sessions?'+new URLSearchParams({session:session!}))).json();
-  const response=await fetch('api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'close-window',session,window:view.active_window_id})});
-  if(!response.ok)throw new Error('Failed to close extra test tab');
- });
- await page.waitForFunction(()=>document.querySelectorAll('.window-tab').length===1);
- await page.waitForSelector('.webterm-terminal.-connected');
- assert(!(await page.title()).startsWith('🔔'),'returning to a remounted pane retained its bell');
+ await leftBell.waitFor({state:'visible'});
+ assert(await rightBell.isHidden()&&(await page.title()).startsWith('🔔'),'left bell was not pane-scoped');
+ await rightHeader.locator('.pane-label').click();
+ assert(await leftBell.isVisible(),'clicking another pane cleared the left bell');
+ await typeMobile("printf '\\007'\r");
+ await rightBell.waitFor({state:'visible'});
+ await leftHeader.locator('.pane-label').click();
+ assert(await leftBell.isHidden()&&await rightBell.isVisible()&&(await page.title()).startsWith('🔔'),
+  'acknowledging the left bell cleared the right bell or title');
+ await rightHeader.locator('.pane-label').click();
+ assert(await rightBell.isHidden()&&!(await page.title()).startsWith('🔔'),'last acknowledgement did not clear the title');
+
+ // Ring with no browser connected, then verify the bell survives replay and
+ // that acknowledgement survives a reload in the same browser tab.
+ await leftHeader.locator('.pane-label').click();
+ const workspaceURL=page.url();
+ const metadataURL=new URL('api/sessions',workspaceURL);
+ metadataURL.searchParams.set('session',new URL(workspaceURL).searchParams.get('session')!);
+ async function countLeftBells() {
+  const {view}=await (await fetch(metadataURL)).json();
+  const pane=Object.values(view.terminal_metadata as Record<string,{title:string;bell_count?:number}>).find(pane=>pane.title==='bell-check-title');
+  assert(pane,'missing metadata for left bell pane');
+  return pane.bell_count??0;
+ }
+ const previousBells=await countLeftBells();
+ await typeMobile("touch \"$TMPDIR/bell-armed\"; while [ ! -f \"$TMPDIR/bell-trigger\" ]; do sleep 0.05; done; printf '\\007'\r");
+ const armed=Bun.file(join(scratch,'work/.tmp/bell-armed'));
+ for(let i=0;i<100&&!await armed.exists();i++)await Bun.sleep(50);
+ assert(await armed.exists(),'detached bell command was not armed');
+ await page.goto('about:blank');
+ await Bun.write(join(scratch,'work/.tmp/bell-trigger'),'');
+ for(let i=0;i<100&&await countLeftBells()===previousBells;i++)await Bun.sleep(50);
+ assert(await countLeftBells()===previousBells+1,'bell did not ring while disconnected');
+ await page.goto(workspaceURL);
+ await leftBell.waitFor({state:'visible'});
+ assert(await rightBell.isHidden()&&(await page.title()).startsWith('🔔'),'missed bell was not restored to its pane');
+ await leftHeader.locator('.pane-label').click();
+ await page.reload();
+ await page.waitForFunction(()=>document.querySelector('.pane-label')?.textContent==='bell-check-title');
+ assert(await leftBell.isHidden()&&await rightBell.isHidden()&&!(await page.title()).startsWith('🔔'),
+  'reloading restored an acknowledged bell');
+ console.log('Bell checks passed: OSC terminators stay silent, real bells are pane-scoped, and missed bells survive disconnect.');
  await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:false});
  await checkReplay(page,`http://${address}`);
+ await checkAlternateScreen(page,`http://${address}`);
  await checkRenderer(page);
  await checkGPU(page);
  await checkBidi(page);
