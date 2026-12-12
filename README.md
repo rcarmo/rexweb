@@ -178,7 +178,13 @@ Open `https://terminal.example/terminal/`. The prefix must begin and end with
 WebSockets resolve below that prefix. Existing authentication and Host/Origin
 checks still apply. This option does not change the frame policy or native Rex
 listener paths. A trusted embedding gateway can set its own frame policy after
-authenticating the request.
+authenticating the request. Route HTTP and terminal WebSockets to the same rexweb process; independent instances do not share sessions.
+
+## If a workspace disappears
+
+If rexweb cannot verify your selected session, it keeps the URL and the last confirmed layout instead of opening a different session. Check the session picker and workspace tabs. If another client changed the active tab, use **Return to…** to reopen the previous one.
+
+A different instance can mean either a restart or a proxy routing requests to another backend. For a systemd user service, check `journalctl --user -u rexweb` around the interruption; omit `--user` for a system service. Compare the instance ID in the `Ready:` lines and look for a shutdown or crash. A browser disconnect does not end a session, but rexweb cannot recover shells after its process stops. Workspace files are not affected.
 
 ## Remote access
 

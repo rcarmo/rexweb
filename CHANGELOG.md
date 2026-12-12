@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0 — 2026-12-12
+
+- Keep the selected session and last confirmed layout when a browser request returns another session, fails, or arrives out of date. Warn when the browser reaches a different rexweb instance; a restart still ends in-memory sessions.
+- Identify shared tab switches and offer a way back. Verify the workspace after an interrupted action without repeating the action.
+- Retry terminal connections past the stale-viewer deadline, with a timeout for incomplete attachments. Repaint locally on ordinary tab returns and avoid sending resize signals to ordinary shells during replay.
+
 ## 0.2.8 — 2026-12-11
 
 - Remember dismissed pane bells across reopened browser tabs. Reopening a pane running an app such as `btop` no longer brings back an old bell. New rings, including those missed while disconnected, still appear.

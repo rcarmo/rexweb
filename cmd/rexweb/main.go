@@ -354,7 +354,7 @@ func runService(ctx context.Context, o options) error {
 			result <- err
 		}()
 	}
-	log.Printf("Ready: local Rex socket %s; workspace %s; isolation %s", o.socket, env.Root(), o.isolation)
+	log.Printf("Ready: local Rex socket %s; workspace %s; isolation %s; instance %s", o.socket, env.Root(), o.isolation, store.InstanceID())
 	select {
 	case <-ctx.Done():
 		err = nil
@@ -363,6 +363,7 @@ func runService(ctx context.Context, o options) error {
 			err = nil
 		}
 	}
+	log.Printf("Stopping rexweb instance %s; closing in-memory sessions", store.InstanceID())
 	for _, s := range servers {
 		s.Close()
 	}

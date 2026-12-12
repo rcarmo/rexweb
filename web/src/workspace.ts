@@ -1,40 +1,11 @@
 import { WebTerminal } from "./webterm/terminal";
 import { bindWorkspaceViewport } from "./viewport";
 import { previewSplit, type Layout, type Rect } from "./layout";
+import { parseWorkspace, type Block, type Session, type View, type WorkspaceSnapshot, type WorkspaceWindow } from "./workspace-state";
 
 bindWorkspaceViewport();
 
 const endpoint = (path: string) => new URL(path.replace(/^\//, ""), document.baseURI).href;
-
-interface Block {
-  block_id: string;
-  label: string;
-}
-
-interface Session {
-  session_id: string;
-  label: string;
-}
-
-interface WorkspaceWindow {
-  window_id: string;
-  label: string;
-  focused_block_id?: string;
-  layers: { kind: string; layout: Layout | null; blocks: Block[] | null }[] | null;
-}
-
-interface TerminalMetadata { title:string; pwd:string; revision:number; state:string; app?:string; message?:string; status_title?:string; progress?:number; bell_count?:number; }
-interface View extends Session {
-  terminal_metadata?:Record<string,TerminalMetadata>;
-  revision: number;
-  active_window_id?: string;
-  windows: WorkspaceWindow[] | null;
-}
-
-interface WorkspaceSnapshot {
-  sessions: Session[];
-  view: View | null;
-}
 
 const sessionLabel = document.querySelector<HTMLElement>("#session-label")!;
 const windows = document.querySelector<HTMLElement>("#windows")!;
@@ -52,7 +23,8 @@ const baseTitle = document.title;
 const bellIcon = "🔔";
 const pendingBells = new Map<string, number>();
 const acknowledgedBells = new Map<string, number>();
-const bellKey = (id: string) => `rexweb:bell-ack:${new URL(document.baseURI).pathname}:${id}`;
+const bellKeyPrefix = `rexweb:bell-ack:${new URL(document.baseURI).pathname}:`;
+const bellKey = (id: string) => bellKeyPrefix + id;
 const rendererChoice = new URLSearchParams(location.search).get('renderer') === 'webgpu' ? 'webgpu' : 'canvas';
 const bidiEnabled = new URLSearchParams(location.search).get('bidi') === '1';
 function chooseBidi() {
@@ -71,7 +43,12 @@ let sessionId = new URLSearchParams(location.search).get("session") ?? "";
 let view: View | undefined;
 let activeWindow: WorkspaceWindow | undefined;
 let workspaceGeneration = 0;
-let pollingGeneration: number | undefined;
+let poll: AbortController | undefined;
+let workspaceReady = false;
+let instanceId: string | undefined;
+let availableInstance: string | undefined;
+let previousWindow: WorkspaceWindow | undefined;
+let uncertainAction = false;
 let acting = false;
 let dragging = false;
 let sessionList: Session[] = [];
@@ -166,6 +143,7 @@ let uploadsEnabled=false;
 const uploadInput=document.querySelector<HTMLInputElement>('#upload-file')!;
 void fetch(endpoint('/api/capabilities')).then(response=>response.json()).then(value=>{uploadsEnabled=!!value.uploads;});
 async function uploadToPane(file:File,session:string,block:string):Promise<string> {
+ if (!workspaceReady || session !== sessionId) throw new Error('Workspace unavailable');
   if(!uploadsEnabled)throw new Error('Uploads are disabled; configure -uploads with web password authentication.');
   const body=new FormData();body.append('file',file,file.name);
   const response=await fetch(endpoint('/api/upload?'+new URLSearchParams({session,block})),{method:'POST',body});
@@ -208,17 +186,31 @@ function focusTerminal() {
   }
 }
 
-async function api<T>(path: string, body?: Record<string, unknown>): Promise<T> {
-  const response = await fetch(endpoint(path), body && {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+class WorkspaceHTTPError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+async function api<T>(path: string, body?: Record<string, unknown>, controller = new AbortController()): Promise<T> {
+  let timer: number | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = window.setTimeout(() => {
+      // An aborted transport may not settle promptly after a tab wakes.
+      reject(new Error("Workspace request timed out"));
+      controller.abort();
+    }, body ? 10000 : 6000);
   });
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({}));
-    throw new Error(error.message ?? `Request failed (${response.status})`);
-  }
-  return response.json();
+  const request = fetch(endpoint(path), {
+    ...(body && { method: "POST", redirect: "error" as const, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    signal: controller.signal,
+  }).then(async response => {
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new WorkspaceHTTPError(response.status, error.message ?? `Request failed (${response.status})`);
+    }
+    return response.json() as Promise<T>;
+  });
+  try { return await Promise.race([request, deadline]); }
+  finally { window.clearTimeout(timer); }
 }
 
 function renderBells() {
@@ -258,7 +250,7 @@ function updateBells(next: View | null) {
   // Use the server's pane-lifetime counters, even for panes whose terminal
   // isn't mounted. Neither replay nor unrelated metadata can create a bell.
   for (const [id, { bell_count: count }] of Object.entries(next?.terminal_metadata ?? {})) {
-    if (count && count > acknowledgedBell(id)) pendingBells.set(id, count);
+    if (count && count > (acknowledgedBells.get(id) ?? 0) && count > acknowledgedBell(id)) pendingBells.set(id, count);
   }
   renderBells();
 }
@@ -280,6 +272,7 @@ function acknowledgeBell(id: string) {
 function updateMetadata(next: View) {
   for(const [id,metadata] of Object.entries(next.terminal_metadata??{})){
     const pane=panes.get(id);if(!pane)continue;
+    pane.terminal?.setViewerBusy(metadata.viewer_busy === true);
     const label=pane.element.querySelector<HTMLElement>('.pane-label');
     if(label){
       const title=metadata.title||'Shell';const pwd=metadata.pwd||'';
@@ -300,61 +293,164 @@ function updateMetadata(next: View) {
   }
 }
 
+function cancelPoll() {
+  workspaceGeneration++;
+  poll?.abort();
+  poll = undefined;
+}
+
+function syncWorkspaceControls() {
+  workspace.classList.toggle("workspace-unavailable", !workspaceReady);
+  for (const pane of panes.values()) pane.terminal?.setWorkspaceAvailable(workspaceReady);
+  document.querySelectorAll<HTMLButtonElement>("[data-session], .window-tab, .pane-actions button").forEach(button => {
+    button.disabled = !workspaceReady || !view;
+  });
+}
+
+function showWorkspaceStatus(message = "") {
+  if (!message && workspaceReady && previousWindow) {
+    const previous = previousWindow;
+    const label = `Return to ${previous.label || "previous tab"}`;
+    const existing = status.querySelector<HTMLButtonElement>("[data-return-window]");
+    if (existing?.dataset.returnWindow === previous.window_id) {
+      if (existing.textContent !== label) existing.textContent = label;
+      return;
+    }
+    status.textContent = "Another client switched to a different tab. ";
+    const back = document.createElement("button");
+    back.type = "button";
+    back.dataset.returnWindow = previous.window_id;
+    back.textContent = label;
+    back.addEventListener("click", () => void act("focus-window", { window: previous.window_id }));
+    status.append(back);
+  } else if (status.childElementCount || status.textContent !== message) status.textContent = message;
+}
+
+function setWorkspaceReady(ready: boolean) {
+  if (workspaceReady === ready) return;
+  workspaceReady = ready;
+  if (!view) render();
+  else syncWorkspaceControls();
+}
+
 function selectSession(id: string) {
   if (id === sessionId) return;
-  workspaceGeneration++;
+  cancelPoll();
   sessionId = id;
+  instanceId = undefined;
+  previousWindow = undefined;
+  uncertainAction = false;
   view = undefined;
+  workspaceReady = false;
+  sessionLabel.textContent = sessionList.find(session => session.session_id === id)?.label || "Sessions";
   render();
+  showWorkspaceStatus("Loading workspace…");
   const url = new URL(location.href);
   if (id) url.searchParams.set("session", id);
   else url.searchParams.delete("session");
   history.replaceState(null, "", url);
 }
 
-function applyWorkspace({ sessions, view: next }: WorkspaceSnapshot) {
-  selectSession(next?.session_id ?? "");
+function applyWorkspace(snapshot: WorkspaceSnapshot, fromAction = false) {
+  const { sessions, view: next, instance_id: received, selection } = snapshot;
+  const changedInstance = instanceId !== undefined && instanceId !== received;
+  if (!changedInstance && next && view && next.session_id === view.session_id && next.revision < view.revision)
+    throw new Error("Out-of-date workspace response");
   sessionList = sessions;
-  sessionLabel.textContent = next?.label || "Sessions";
-  if (next && (!view || next.revision > view.revision)) {
-    view = next;
-    render();
+  availableInstance = received;
+  if (sessionId && (selection === "missing" || changedInstance)) {
+    setWorkspaceReady(false);
+    showWorkspaceStatus(changedInstance
+      ? "Connected to a different rexweb instance. Select a session to continue."
+      : "This session is unavailable on the connected server. Select another session or wait for it to return.");
+    return;
   }
+  selectSession(next?.session_id ?? "");
+  instanceId = received;
+  sessionLabel.textContent = next?.label || "Sessions";
+  const redraw = next && (!view || next.revision > view.revision);
+  if (redraw && !fromAction && view && next.active_window_id !== view.active_window_id) {
+    previousWindow = next.windows.find(window => window.window_id === view?.active_window_id);
+  } else if (fromAction) previousWindow = undefined;
+  if (previousWindow && !next?.windows.some(window => window.window_id === previousWindow?.window_id)) previousWindow = undefined;
+  if (redraw) {
+    view = next;
+    workspaceReady = true;
+    render();
+  } else setWorkspaceReady(true);
   if (next) updateMetadata(next);
   updateBells(next);
-  status.textContent = next ? "" : "Create or select a session.";
+  showWorkspaceStatus(uncertainAction ? "The last action could not be confirmed. Check the workspace before repeating it."
+    : !next ? "Create or select a session." : !next.windows.length ? "This session has no terminal tabs." : "");
 }
 
-async function refresh() {
+function refreshError(error: unknown) {
+  availableInstance = undefined;
+  setWorkspaceReady(false);
+  showWorkspaceStatus(error instanceof WorkspaceHTTPError && error.status === 401
+    ? "Authentication required. Reload and sign in to reconnect."
+    : error instanceof WorkspaceHTTPError && error.status === 403
+      ? "Access denied. Check the configured URL and proxy."
+      : "Could not verify the current workspace. Retrying…");
+}
+
+async function refresh(force = false) {
+  if (acting || dragging || (poll && !force)) return;
+  poll?.abort();
+  const request = poll = new AbortController();
   const generation = workspaceGeneration;
-  if (pollingGeneration === generation || acting || dragging) return;
-  pollingGeneration = generation;
+  const requested = sessionId;
   try {
-    const snapshot = await api<WorkspaceSnapshot>(`/api/sessions?${new URLSearchParams({ session: sessionId })}`);
-    if (generation === workspaceGeneration && !dragging) applyWorkspace(snapshot);
+    const snapshot = await api<unknown>(`/api/sessions?${new URLSearchParams({ session: requested })}`, undefined, request);
+    if (poll === request && generation === workspaceGeneration && !dragging)
+      applyWorkspace(parseWorkspace(snapshot, requested));
   } catch (error) {
-    if (generation === workspaceGeneration) status.textContent = String(error);
+    if (poll === request && generation === workspaceGeneration) refreshError(error);
   } finally {
-    if (pollingGeneration === generation) pollingGeneration = undefined;
+    if (poll === request) poll = undefined;
   }
 }
 
 async function act(op: string, args: Record<string, unknown> = {}) {
-  if (acting) return;
+  if (acting || !canAct(op) || (op !== "create" && args.session !== undefined && args.session !== sessionId)) return;
   acting = true;
-  // A poll begun before this mutation cannot replace the returned workspace.
-  const generation = ++workspaceGeneration;
+  uncertainAction = false;
+  cancelPoll();
+  const requested = sessionId;
+  const generation = workspaceGeneration;
+  const targetInstance = op === "create" ? availableInstance : instanceId;
+  let reconcile = false;
   try {
-    const result = await api<{ workspace: WorkspaceSnapshot }>("/api/action", { op, session: sessionId, ...args });
-    if (generation === workspaceGeneration) {
-      applyWorkspace(result.workspace);
-      focusTerminal();
-    }
+    const result = await api<{ workspace: unknown; session_id?: string }>("/api/action", {
+      op, session: requested, ...args, instance_id: targetInstance,
+    });
+    if (generation !== workspaceGeneration) { reconcile = true; return; }
+    if (op === "create" && (typeof result.session_id !== "string" || !result.session_id)) throw new Error("Missing created session");
+    const snapshot = parseWorkspace(result.workspace, op === "destroy" ? null : op === "create" ? result.session_id! : requested);
+    if (snapshot.instance_id !== targetInstance ||
+      (op === "destroy" ? snapshot.sessions.some(session => session.session_id === requested) : snapshot.selection !== "selected"))
+      throw new Error("Unconfirmed workspace action");
+    if (op === "create" || op === "destroy") selectSession(snapshot.view?.session_id ?? "");
+    applyWorkspace(snapshot, true);
+    focusTerminal();
   } catch (error) {
-    if (generation === workspaceGeneration) status.textContent = String(error);
+    if (generation === workspaceGeneration) {
+      // A lost response didn't cancel a mutation already accepted by the server.
+      // Read the workspace again; never retry the POST automatically.
+      reconcile = true;
+      uncertainAction = !(error instanceof WorkspaceHTTPError && error.status < 500);
+      if (uncertainAction || (error instanceof WorkspaceHTTPError && [401, 403, 404, 409].includes(error.status)))
+        refreshError(error);
+      else showWorkspaceStatus(String(error));
+    }
   } finally {
     acting = false;
+    if (reconcile) void refresh(true);
   }
+}
+
+function canAct(op: string): boolean {
+  return op === "create" ? availableInstance !== undefined : workspaceReady && view !== undefined;
 }
 
 function place(element: HTMLElement, [x, y, width, height]: Rect) {
@@ -425,6 +521,7 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
     void WebTerminal.create(terminal, url.href, { autofocus: false, fontSize: 14, renderer: rendererChoice, bidi: bidiEnabled, theme: terminalTheme(), uploadFile:file=>uploadToPane(file,ownerSession,id) }).then((instance) => {
       if (panes.get(id) === mounted) {
         mounted.terminal = instance;
+        instance.setWorkspaceAvailable(workspaceReady);
         const active = activeWindow?.focused_block_id === id;
         instance.setCursorBlink(active);
         if (active) { focusTerminal(); runSearch(); }
@@ -600,7 +697,7 @@ function render() {
     const empty = document.createElement("div");
     empty.className = "empty-state";
     const label = document.createElement("p");
-    label.textContent = view ? "Open a terminal to get started" : "Your sessions, ready when you are";
+    label.textContent = !workspaceReady ? "Waiting for the selected workspace" : view ? "Open a terminal to get started" : "Your sessions, ready when you are";
     const button = document.createElement("button");
     button.className = "primary";
     button.textContent = view ? "New tab" : "New session";
@@ -611,14 +708,13 @@ function render() {
   if (focusedSplit) {
     workspace.querySelector<HTMLElement>(`[data-split="${CSS.escape(focusedSplit)}"]`)?.focus();
   }
-  document.querySelectorAll<HTMLButtonElement>("[data-session]").forEach((button) => {
-    button.disabled = !view;
-  });
+  syncWorkspaceControls();
   if (previousBlock !== activeWindow?.focused_block_id) { focusTerminal(); runSearch(); }
 }
 
 function runCommand(op: string, block = activeWindow?.focused_block_id, initialName = "", window = activeWindow?.window_id) {
   chooser.close();
+  if (!canAct(op)) return;
   if(op==='upload-file'){uploadInput.click();return;}
   if(op==='previous-prompt'||op==='next-prompt'){
     if(!panes.get(block??'')?.terminal?.navigatePrompt(op==='previous-prompt'))status.textContent='No retained prompt in that direction.';
@@ -793,6 +889,8 @@ appearance.addEventListener("change", () => {
 });
 
 render();
+showWorkspaceStatus("Loading workspace…");
 void refresh();
 setInterval(() => { if (!document.hidden) void refresh(); }, 1500);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) void refresh(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) void refresh(true); });
+window.addEventListener("pageshow", event => { if (event.persisted) void refresh(true); });

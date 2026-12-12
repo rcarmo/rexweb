@@ -3,7 +3,6 @@ package workspace
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -230,19 +229,17 @@ func TestReplayAfterHistoryWrap(t *testing.T) {
 	}
 }
 
-// A TUI's retained delta stream is not a complete screen after history wraps.
-// Only a browser reset needs a fresh application frame; valid resumes and
-// native viewers must keep their existing output/resize semantics.
-func TestTruncatedBrowserReplayRequestsRedraw(t *testing.T) {
+// A truncated attachment must not signal an ordinary foreground shell.
+// The browser integration suite also checks a successful alternate repaint.
+func TestBrowserReplayDoesNotSignalOrdinaryShell(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		browser bool
 		offset  int64
-		redraw  bool
 	}{
-		{"truncated browser", true, 0, true},
-		{"valid browser resume", true, historyBytes, false},
-		{"truncated native", false, 0, false},
+		{"truncated browser", true, 0},
+		{"valid browser resume", true, historyBytes},
+		{"truncated native", false, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cmd := exec.Command("/bin/sh", "-c", `trap 'printf "REDRAW\n"' WINCH; printf 'READY\n'; while :; do read line; done`)
@@ -295,12 +292,9 @@ func TestTruncatedBrowserReplayRequestsRedraw(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer p.detach(a)
-			timeout := 200 * time.Millisecond
-			if test.redraw {
-				timeout = 3 * time.Second
-			}
-			if got := waitFor("REDRAW", timeout); got != test.redraw {
-				t.Fatalf("redraw = %t, want %t", got, test.redraw)
+			p.redrawTruncatedBrowser(a)
+			if waitFor("REDRAW", 150*time.Millisecond) {
+				t.Fatal("an ordinary shell was signalled during replay")
 			}
 		})
 	}
@@ -310,19 +304,18 @@ func TestMetadataCacheStableAcrossPolls(t *testing.T) {
 	p := &pane{history: make([]byte, historyBytes), size: pty.Winsize{Cols: 80, Rows: 24}}
 	first := p.metadataSummary()
 	second := p.metadataSummary()
-	// Unchanged authoritative state reuses the exact same field map.
-	if fmt.Sprintf("%p", first) != fmt.Sprintf("%p", second) {
-		t.Fatal("unchanged metadata did not reuse the cached map")
+	if first != second {
+		t.Fatal("unchanged metadata did not reuse the cached value")
 	}
 	// Exit-state changes invalidate the cache.
 	p.finished = true
 	p.exitCode = 3
 	third := p.metadataSummary()
-	if third["state"] != "error" || third["message"] != "Exited with status 3" {
+	if third.State != "error" || third.Message != "Exited with status 3" {
 		t.Fatalf("exit state not reflected: %v", third)
 	}
-	if fmt.Sprintf("%p", first) == fmt.Sprintf("%p", third) {
-		t.Fatal("cached map reused across a state change")
+	if first == third {
+		t.Fatal("cached value reused across a state change")
 	}
 }
 

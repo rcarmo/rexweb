@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"runtime"
 	"strings"
@@ -45,11 +46,12 @@ type pane struct {
 	lastRedraw time.Time
 
 	// cached metadata for the periodic browser poll; recomputed only when the
-	// authoritative VT revision or exit state changes.
-	cachedMeta     fields
+	// authoritative VT revision, viewer, or exit state changes.
+	cachedMeta     *browserPaneMetadata
 	cachedMetaRev  uint64
 	cachedFinished bool
 	cachedErr      bool
+	cachedBusy     bool
 }
 
 type attachment struct {
@@ -163,6 +165,7 @@ func startPane(sandbox Sandbox, shell string, engine *vt.Engine) (*pane, error) 
 		p.mu.Lock()
 		p.exitCode = code
 		p.finished = true
+		log.Printf("terminal pane %s exited with status %d", p.id, code)
 		if p.updates != nil && !p.lagging {
 			close(p.updates)
 		}
@@ -211,6 +214,9 @@ func (p *pane) publish(data []byte) {
 	var replies []byte
 	if p.state != nil && p.stateErr == nil {
 		replies, p.stateErr = p.state.Feed(data)
+		if p.stateErr != nil {
+			log.Printf("terminal pane %s: VT state failed; closing PTY process", p.id)
+		}
 	}
 	index := int(p.end % historyBytes)
 	n := copy(p.history[index:], data)
@@ -283,11 +289,6 @@ func (p *pane) attachViewer(offset int64, consumer string, browser bool) (attach
 		if browser {
 			a.wake = make(chan struct{}, 1)
 			p.browser = a.wake
-			if reset && oldest > 0 {
-				// Repaint after truncated incremental output. The viewer is
-				// already registered, so repaint bytes follow the replay.
-				p.redrawLocked()
-			}
 		} else {
 			a.live = make(chan paneUpdate, 32)
 			p.updates, p.consumer = a.live, consumer
@@ -296,23 +297,19 @@ func (p *pane) attachViewer(offset int64, consumer string, browser bool) (attach
 	return a, nil
 }
 
-// redrawAlternateScreen handles a browser returning to an attached TUI.
-// A normal shell does not need a signal just because its browser gained focus.
-func (p *pane) redrawAlternateScreen() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.finished || p.state == nil || p.stateErr != nil {
+// redrawTruncatedBrowser runs only after a successful upgrade and replay of
+// a truncated alternate screen. An ordinary shell or resume needs no signal.
+func (p *pane) redrawTruncatedBrowser(a attachment) {
+	if !a.AltScreen || a.wake == nil {
 		return
 	}
-	if alternate, err := p.state.AlternateScreen(); err == nil && alternate {
-		p.redrawLocked()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.browser != a.wake || p.finished || p.file == nil || p.state == nil || p.stateErr != nil || time.Since(p.lastRedraw) < 200*time.Millisecond {
+		return
 	}
-}
-
-// redrawLocked notifies the PTY's foreground job, never a browser-supplied PID.
-// A visibility change, focus, and pageshow can arrive together.
-func (p *pane) redrawLocked() {
-	if p.file == nil || time.Since(p.lastRedraw) < 200*time.Millisecond {
+	// The foreground app might have left its alternate screen during replay.
+	if alternate, err := p.state.AlternateScreen(); err != nil || !alternate {
 		return
 	}
 	if group, err := unix.IoctlGetInt(int(p.file.Fd()), unix.TIOCGPGRP); err == nil && group > 0 {
@@ -452,15 +449,29 @@ func (p *pane) metadata() vt.Info {
 	return p.state.Info()
 }
 
-func (p *pane) metadataSummary() fields {
+type browserPaneMetadata struct {
+	Title       string `json:"title"`
+	PWD         string `json:"pwd"`
+	Revision    uint64 `json:"revision"`
+	State       string `json:"state"`
+	App         string `json:"app,omitempty"`
+	Message     string `json:"message,omitempty"`
+	StatusTitle string `json:"status_title,omitempty"`
+	Progress    *int   `json:"progress,omitempty"`
+	BellCount   uint64 `json:"bell_count,omitempty"`
+	ViewerBusy  bool   `json:"viewer_busy,omitempty"`
+}
+
+func (p *pane) metadataSummary() *browserPaneMetadata {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	stateErr := p.stateErr != nil
+	busy := p.browser != nil || p.updates != nil
 	rev := uint64(0)
 	if p.state != nil {
 		rev = p.state.Revision()
 	}
-	if p.cachedMeta != nil && p.cachedMetaRev == rev && p.finished == p.cachedFinished && stateErr == p.cachedErr {
+	if p.cachedMeta != nil && p.cachedMetaRev == rev && p.finished == p.cachedFinished && stateErr == p.cachedErr && busy == p.cachedBusy {
 		// The authoritative VT state and exit status are unchanged since the
 		// last poll; reuse the previously built fields instead of copying
 		// and re-sorting every 1.5s.
@@ -470,10 +481,7 @@ func (p *pane) metadataSummary() fields {
 	if rev != 0 {
 		info = p.state.Info()
 	}
-	result := fields{"title": info.Title, "pwd": info.PWD, "revision": info.Revision, "state": ""}
-	if info.BellCount != 0 {
-		result["bell_count"] = info.BellCount
-	}
+	result := &browserPaneMetadata{Title: info.Title, PWD: info.PWD, Revision: info.Revision, BellCount: info.BellCount, ViewerBusy: busy}
 	priority := map[string]int{"idle": 1, "done": 2, "working": 3, "blocked": 4, "error": 5}
 	var selected vt.Status
 	rank := 0
@@ -484,28 +492,27 @@ func (p *pane) metadataSummary() fields {
 		}
 	}
 	if rank > 0 {
-		result["state"] = selected.State
-		result["app"] = selected.App
-		result["message"] = selected.Message
-		result["status_title"] = selected.Title
+		result.State, result.App, result.Message, result.StatusTitle = selected.State, selected.App, selected.Message, selected.Title
 		if selected.Progress >= 0 {
-			result["progress"] = selected.Progress
+			progress := selected.Progress
+			result.Progress = &progress
 		}
 	}
 	if p.finished {
-		result["state"] = "done"
-		result["message"] = fmt.Sprintf("Exited with status %d", p.exitCode)
+		result.State = "done"
+		result.Message = fmt.Sprintf("Exited with status %d", p.exitCode)
 		if p.exitCode != 0 {
-			result["state"] = "error"
+			result.State = "error"
 		}
 	}
 	if p.stateErr != nil {
-		result["state"] = "error"
-		result["message"] = "Terminal state unavailable"
+		result.State = "error"
+		result.Message = "Terminal state unavailable"
 	}
 	p.cachedMeta = result
 	p.cachedMetaRev = info.Revision
 	p.cachedFinished = p.finished
 	p.cachedErr = stateErr
+	p.cachedBusy = busy
 	return result
 }

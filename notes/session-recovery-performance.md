@@ -1,0 +1,26 @@
+# Session recovery performance
+
+These measurements compare the first working v0.3.0 implementation with the allocation pass, on Linux ARM64. They are local benchmarks, not production throughput estimates. The Go figures are medians of three runs at 250 ms per benchmark. The Chromium allocation figures are sampled and approximate.
+
+| Workstream | Allocation or lifecycle result |
+| --- | --- |
+| Session selection and layout | A three-pane snapshot fell from 5,728 B and 68 allocations to 968 B and 9 allocations per poll. A 32-pane snapshot fell from 51,853 B and 537 allocations to 2,594 B and 11. The server reuses the encoded layout and pane list until the session revision changes. |
+| Instance and live metadata | A complete 32-pane JSON snapshot fell from 80,524 B and 2,328 allocations to 3,151 B and 38. Typed metadata avoids sorting a map for each pane. An unchanged pane still allocates nothing during the metadata lookup. |
+| Truncated replay and redraw | A non-WebSocket request no longer copies the retained output before rejection: 527,003 B and 27 allocations fell to 1,921 B and 19 allocations. A successful full replay still takes a 512 KiB snapshot of the ring so a slow viewer does not hold the PTY lock. |
+| Viewer reconnect | A closed viewer has at most one retry timer; a new connection has at most one pre-ready timer. Handoff, hide, exit and disposal cancel timers that no longer serve the active viewer. Browser tests verify that a real 45-second stale peer and an open socket stuck before `ready` both recover. |
+| Shared focus | Server polls reuse the layout when the revision is unchanged. The browser also reuses the previous-tab button while its target is unchanged, so polls do not replace a focused control. |
+| Request reconciliation | Chromium sampled about 2,313 B before and 2,106 B after per validation of a 32-pane snapshot over 60,000 iterations. Validation reuses the block set across windows and avoids temporary arrays for optional metadata. Unchanged banners do not rewrite the DOM. Reads use one bounded deadline and superseded reads are cancelled; an uncertain POST is not replayed. |
+
+Reproduce the server profiles from the repository root:
+
+```sh
+profile=$(mktemp -d)
+go test ./internal/workspace -run '^$' \
+  -bench 'BrowserWorkspace|RejectedTerminal|Metadata|Attach' \
+  -benchmem -benchtime=250ms -count=3 \
+  -o "$profile/workspace.test" -cpuprofile "$profile/cpu" -memprofile "$profile/heap"
+go tool pprof -top "$profile/workspace.test" "$profile/cpu"
+go tool pprof -top -alloc_space "$profile/workspace.test" "$profile/heap"
+```
+
+The allocation profile before the pass was dominated by replay copies and rebuilding layout maps. After the pass the largest replay allocation is the required copy for a successful attachment. The browser sample used Chromium's CPU and allocation profilers with a fixed synthetic layout of four windows and eight panes per window. It measures the validator, not WebSocket or rendering costs. Run `make browser-smoke` and `bun tests/session-lifecycle-browser.ts webkit` to verify the behavior under the same scenarios.

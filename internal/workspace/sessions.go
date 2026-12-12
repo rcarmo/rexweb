@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"net/http"
 	"rexweb/internal/vt"
 	"slices"
@@ -44,6 +45,11 @@ type session struct {
 	rev    uint64
 	tabs   []*window
 	panes  map[string]*pane
+
+	// Immutable browser layout for this revision, protected by Store.mu.
+	browserView  fields
+	browserRev   uint64
+	browserPanes []*pane
 }
 
 type window struct {
@@ -63,6 +69,9 @@ type node struct {
 func New(shell string, sandbox Sandbox) *Store {
 	return &Store{shell: shell, sandbox: sandbox, hostID: uuid(), watchers: make(map[chan workspaceEvent]struct{}), browserKeepaliveInterval: 15 * time.Second, browserKeepaliveTimeout: 45 * time.Second}
 }
+
+// InstanceID identifies this in-memory store for its lifetime.
+func (s *Store) InstanceID() string { return s.hostID }
 
 // EnableVT installs the shared compilation cache before any panes are started.
 func (s *Store) EnableVT(ctx context.Context, wasm []byte) error {
@@ -144,6 +153,7 @@ func (s *session) addWindow(p *pane, name string) *window {
 type action struct {
 	Op          string  `json:"op"`
 	Session     string  `json:"session"`
+	InstanceID  string  `json:"instance_id"`
 	Window      string  `json:"window"`
 	Block       string  `json:"block"`
 	Label       string  `json:"label"`
@@ -205,6 +215,7 @@ func (s *Store) mutateLocked(a action) (fields, error) {
 	case "rename":
 		item.Label = label(a.Label)
 	case "destroy":
+		log.Printf("workspace %s: end session %s (%d panes)", s.hostID, item.ID, len(item.panes))
 		for index, current := range s.sessions {
 			if current == item {
 				s.sessions = slices.Delete(s.sessions, index, index+1)
@@ -236,6 +247,7 @@ func (s *Store) mutateLocked(a action) (fields, error) {
 		case "rename-window":
 			w.label = label(a.Label)
 		case "close-window":
+			log.Printf("workspace %s: close window %s in session %s", s.hostID, w.id, item.ID)
 			w.root.eachBlock(func(id string) {
 				item.panes[id].close()
 				delete(item.panes, id)
@@ -252,6 +264,7 @@ func (s *Store) mutateLocked(a action) (fields, error) {
 		case "focus-block":
 			w.focused, item.active = a.Block, w.id
 		case "close-block":
+			log.Printf("workspace %s: close pane %s in session %s", s.hostID, a.Block, item.ID)
 			item.panes[a.Block].close()
 			delete(item.panes, a.Block)
 			item.removePane(index, a.Block)

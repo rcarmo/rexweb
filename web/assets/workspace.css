@@ -98,6 +98,8 @@ button:disabled:hover { background: transparent; }
 .pane-actions .icon-button { width: 25px; height: 25px; padding: 4px; opacity: .55; }
 .pane:hover .pane-actions .icon-button, .pane:focus-within .pane-actions .icon-button { opacity: 1; }
 .pane:has(.-disconnected) .pane-label::after { content: " · reconnecting"; color: var(--muted); font-weight: 400; }
+.pane:has(.-disconnected.-viewer-busy) .pane-label::after { content: " · waiting for viewer"; }
+.workspace-unavailable .empty-state button { display: none; }
 .pane:has(.-exited) .pane-label::after { content: " · exited"; color: var(--muted); font-weight: 400; }
 .terminal-viewport { min-width: 0; min-height: 0; padding: 5px 12px 10px; }
 .webterm-terminal { padding: 0; }

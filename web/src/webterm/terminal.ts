@@ -522,8 +522,9 @@ class WebTerminal {
   private element: HTMLElement;
   private wsUrl: string;
   private reconnectAttempts = 0;
-  private maxReconnectAttempts = 5;
-  private reconnectDelay = 1000;
+  private reconnectTimer: number | undefined;
+  private readyTimer: number | undefined;
+  private workspaceAvailable = true;
   private heartbeatIntervalMs = 15000;
   private stallTimeoutMs = 45000;
   private heartbeatTimer: number | undefined;
@@ -827,17 +828,21 @@ class WebTerminal {
       if (document.hidden) return;
       this.fit();
       this.terminal.refresh();
-      // A quiet TUI may not send another full frame on its own. Repaint the
-      // local canvas and ask the attached foreground job to redraw as well.
-      if (this.ready) this.send(["redraw", null]);
-      else this.connect();
+      // Repaint locally. Returning to a tab at the same size must not signal
+      // the running application or disturb its input.
+      if (!this.ready) this.connect();
       if (this.autofocus || this.element.contains(document.activeElement)) this.focus();
     };
 
     this.addTrackedListener(document, "visibilitychange", () => {
-      if (document.hidden) this.stopHeartbeatWatchdog();
-      else {
-        if (this.ready) this.startHeartbeatWatchdog();
+      if (document.hidden) {
+        this.stopHeartbeatWatchdog();
+        this.cancelReconnect();
+      } else {
+        if (this.ready) {
+          this.checkHeartbeat();
+          if (this.ready) this.startHeartbeatWatchdog();
+        }
         restorePresentation();
       }
     });
@@ -1018,72 +1023,90 @@ class WebTerminal {
     return cols >= 2 && cols <= 500 && rows >= 1 && rows <= 500;
   }
 
-  /** Connect to WebSocket server */
-  connect(): void {
-    if (
-      this.disposed ||
-      (this.viewer && !this.viewer.active) ||
-      this.exited ||
-      this.socket?.readyState === WebSocket.OPEN ||
-      this.socket?.readyState === WebSocket.CONNECTING
-    ) {
-      return;
-    }
+  private canConnect(): boolean {
+    return this.workspaceAvailable && !document.hidden && !this.disposed && !this.exited &&
+      (!this.viewer || this.viewer.active);
+  }
 
-    if (this.connectPending) return;
+  /** Connect only after the previous transport's parser callbacks finish. */
+  connect(): void {
+    if (!this.canConnect() || this.socket || this.connectPending) return;
+    this.cancelReconnect();
     this.connectPending = true;
     const epoch = this.streamEpoch;
     this.terminal.write("", () => {
+      if (epoch !== this.streamEpoch) return;
       this.connectPending = false;
-      if (
-        epoch === this.streamEpoch &&
-        !this.disposed &&
-        (!this.viewer || this.viewer.active) &&
-        !this.exited &&
-        this.socket?.readyState !== WebSocket.OPEN &&
-        this.socket?.readyState !== WebSocket.CONNECTING
-      )
-        this.openSocket();
+      if (this.canConnect() && !this.socket) this.openSocket();
     });
   }
 
   private openSocket(): void {
-    if (this.viewer && !this.viewer.active) return;
     const gen = ++this.socketGeneration;
     const url = new URL(this.wsUrl, window.location.href);
-    if (this.streamOffset !== undefined) {
-      url.searchParams.set("offset", String(this.streamOffset));
-    }
-    this.socket = new WebSocket(url);
-    this.socket.binaryType = "arraybuffer";
-    const socket = this.socket;
-
-    this.socket.addEventListener("close", () => {
-      if (gen !== this.socketGeneration || this.socket !== socket) return;
-      this.ready = false;
-      this.pendingStdin = "";
-      this.messageQueue.length = 0;
-      this.stopHeartbeatWatchdog();
-      this.element.classList.remove("-connected");
-      this.element.classList.add("-disconnected");
-      if (!this.exited) this.scheduleReconnect();
-    });
-
-    this.socket.addEventListener("error", () => {
-      // Error handling - close event will follow
-    });
-
-    this.socket.addEventListener("message", (event) => {
-      if (gen !== this.socketGeneration) return;
+    if (this.streamOffset !== undefined) url.searchParams.set("offset", String(this.streamOffset));
+    const socket = this.socket = new WebSocket(url);
+    socket.binaryType = "arraybuffer";
+    this.lastMessageAt = Date.now();
+    this.lastPongAt = 0;
+    this.readyTimer = window.setTimeout(() => {
+      if (this.socket === socket && !this.ready) this.dropSocket(socket);
+    }, 25000);
+    socket.addEventListener("close", () => this.dropSocket(socket));
+    socket.addEventListener("message", (event) => {
+      if (this.socket !== socket || gen !== this.socketGeneration) return;
       this.handleMessage(event.data, gen);
     });
   }
 
+  private clearReadyDeadline(): void {
+    window.clearTimeout(this.readyTimer);
+    this.readyTimer = undefined;
+  }
+
+  private dropSocket(socket: WebSocket): void {
+    if (this.socket !== socket) return;
+    this.socket = null;
+    this.ready = false;
+    this.pendingStdin = "";
+    window.clearTimeout(this.pendingStdinTimer);
+    this.pendingStdinTimer = undefined;
+    this.messageQueue.length = 0;
+    this.clearReadyDeadline();
+    this.stopHeartbeatWatchdog();
+    socket.close();
+    this.element.classList.remove("-connected");
+    if (!this.exited) {
+      this.element.classList.add("-disconnected");
+      this.scheduleReconnect();
+    }
+  }
+
+  setWorkspaceAvailable(available: boolean): void {
+    if (this.workspaceAvailable === available) return;
+    this.workspaceAvailable = available;
+    if (!available) {
+      this.cancelReconnect();
+      this.pendingStdin = "";
+      window.clearTimeout(this.pendingStdinTimer);
+      this.pendingStdinTimer = undefined;
+      this.messageQueue.length = 0;
+    } else if (this.ready) this.sendSize();
+    else this.connect();
+    if (this.resumeButton && !this.viewer?.active) this.resumeButton.disabled = !available;
+  }
+
+  setViewerBusy(busy: boolean): void {
+    if (this.element.classList.contains("-viewer-busy") !== busy)
+      this.element.classList.toggle("-viewer-busy", busy);
+  }
+
   private pauseViewer(): void {
     this.flushStdin();
-    this.ready = false; this.connectPending = false;
-    this.messageQueue.length = 0; this.stopHeartbeatWatchdog();
-    this.socket?.close(); this.socket = null;
+    this.ready = false;
+    this.messageQueue.length = 0;
+    this.cancelReconnect(); this.clearReadyDeadline(); this.stopHeartbeatWatchdog();
+    const socket = this.socket; this.socket = null; socket?.close();
     this.element.classList.remove('-connected', '-disconnected');
     this.element.classList.add('-paused');
     if (!this.resumeButton) {
@@ -1091,10 +1114,10 @@ class WebTerminal {
       button.className = 'terminal-resume';
       button.textContent = 'Active in another tab · Resume here';
       button.setAttribute('aria-label', 'Resume terminal in this tab');
-      this.addTrackedListener(button, 'click', () => { this.viewer?.resume(); this.focus(); });
+      this.addTrackedListener(button, 'click', () => { if (this.workspaceAvailable) this.viewer?.resume(); this.focus(); });
       this.element.append(button); this.resumeButton = button;
     }
-    this.resumeButton.disabled = false;
+    this.resumeButton.disabled = !this.workspaceAvailable;
     this.resumeButton.textContent = 'Active in another tab · Resume here';
   }
 
@@ -1149,6 +1172,7 @@ class WebTerminal {
             this.socket?.readyState !== WebSocket.OPEN
           )
             return;
+          this.clearReadyDeadline();
           this.fit();
           this.ready = true;
           this.reconnectAttempts = 0;
@@ -1156,10 +1180,8 @@ class WebTerminal {
           this.element.classList.remove("-disconnected", "-paused");
           this.resumeButton?.remove(); this.resumeButton = undefined;
           if (!document.hidden) this.startHeartbeatWatchdog();
-          const { cols, rows } = this.terminal;
-          if (this.isValidSize(cols, rows))
-            this.send(["resize", { width: cols, height: rows, cell_width:Math.round(this.terminal.renderer?.charWidth??0),cell_height:Math.round(this.terminal.renderer?.charHeight??0) }]);
-          if (!document.hidden) this.send(["redraw", null]);
+          this.sendSize();
+          if (!document.hidden) this.terminal.refresh();
           if (this.autofocus) this.focus();
         });
         break;
@@ -1170,6 +1192,8 @@ class WebTerminal {
       case "exit":
         this.ready = false;
         this.exited = true;
+        this.clearReadyDeadline();
+        this.cancelReconnect();
         this.element.classList.add("-exited");
         break;
     }
@@ -1183,7 +1207,8 @@ class WebTerminal {
     this.streamOffset = undefined;
     this.pendingStdin = "";
     this.terminal.reset();
-    this.socket?.close();
+    if (this.socket) this.dropSocket(this.socket);
+    else this.scheduleReconnect();
   }
 
   private cursorAnchor(): { left: number; top: number; height: number } {
@@ -1268,24 +1293,26 @@ class WebTerminal {
     if (!this.disposed) this.searchAddon.clearDecorations();
   }
 
+  private sendSize(): void {
+    const { cols, rows } = this.terminal;
+    if (this.isValidSize(cols, rows)) this.send(["resize", {
+      width: cols, height: rows, cell_width: Math.round(this.terminal.renderer?.charWidth ?? 0),
+      cell_height: Math.round(this.terminal.renderer?.charHeight ?? 0),
+    }]);
+  }
+
+  private checkHeartbeat(): void {
+    if (!this.ready || this.socket?.readyState !== WebSocket.OPEN) return;
+    if (Date.now() - Math.max(this.lastMessageAt, this.lastPongAt) > this.stallTimeoutMs) {
+      this.dropSocket(this.socket);
+      return;
+    }
+    this.send(["ping", String(Date.now())]);
+  }
+
   private startHeartbeatWatchdog(): void {
     this.stopHeartbeatWatchdog();
-    const now = Date.now();
-    this.lastMessageAt = now;
-    this.lastPongAt = now;
-    this.heartbeatTimer = window.setInterval(() => {
-      if (this.socket?.readyState !== WebSocket.OPEN) {
-        return;
-      }
-      const now = Date.now();
-      const lastInbound = Math.max(this.lastMessageAt, this.lastPongAt);
-      if (now - lastInbound > this.stallTimeoutMs) {
-        console.warn("WebSocket inbound stream stalled; reconnecting");
-        this.socket.close();
-        return;
-      }
-      this.send(["ping", String(now)]);
-    }, this.heartbeatIntervalMs);
+    this.heartbeatTimer = window.setInterval(() => this.checkHeartbeat(), this.heartbeatIntervalMs);
   }
 
   private stopHeartbeatWatchdog(): void {
@@ -1321,7 +1348,7 @@ class WebTerminal {
 
   /** Queue stdin data for batched sending */
   private sendStdin(data: string): void {
-    if (!data || !this.ready || this.socket?.readyState !== WebSocket.OPEN) {
+    if (!this.workspaceAvailable || !data || !this.ready || this.socket?.readyState !== WebSocket.OPEN) {
       return;
     }
 
@@ -1369,7 +1396,7 @@ class WebTerminal {
 
   /** Send message to server with queueing support */
   private send(message: [string, unknown]): void {
-    if (!this.ready) return;
+    if (!this.ready || (!this.workspaceAvailable && message[0] !== "ping")) return;
     // Preserve ordering: flush any pending stdin before non-stdin messages (resize/ping/etc).
     if (message[0] !== "stdin" && this.pendingStdin) {
       this.flushStdin();
@@ -1407,20 +1434,20 @@ class WebTerminal {
     }
   }
 
-  /** Schedule reconnection attempt */
+  private cancelReconnect(): void {
+    window.clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
+  }
+
+  /** A stale viewer can hold the pane for 45s. Keep trying while the active
+   * document is eligible, with a single timer and a capped delay. */
   private scheduleReconnect(): void {
-    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
-      console.error("Max reconnection attempts reached");
-      return;
-    }
-
-    this.reconnectAttempts++;
-    const delay = this.reconnectDelay * Math.pow(2, this.reconnectAttempts - 1);
-
-    setTimeout(() => {
-      console.log(
-        `[webterm] Reconnecting (attempt ${this.reconnectAttempts})...`,
-      );
+    if (!this.canConnect() || this.reconnectTimer !== undefined) return;
+    const attempt = this.reconnectAttempts++;
+    const cap = 1000 * 2 ** Math.min(attempt, 3);
+    const delay = attempt === 0 ? cap : Math.round(cap * (0.75 + Math.random() * 0.25));
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = undefined;
       this.connect();
     }, delay);
   }
@@ -1434,6 +1461,8 @@ class WebTerminal {
     if (this.mobilePositionFrame !== undefined)
       cancelAnimationFrame(this.mobilePositionFrame);
     this.socketGeneration++;
+    this.cancelReconnect();
+    this.clearReadyDeadline();
     this.stopResourceCleanup();
     this.stopHeartbeatWatchdog();
     if (this.pendingStdinTimer) {
@@ -1479,7 +1508,7 @@ class WebTerminal {
       this.updateInputPosition();
       this.terminal.textarea?.focus({ preventScroll: true });
     }
-    if (activate) this.viewer?.resume();
+    if (activate && this.workspaceAvailable) this.viewer?.resume();
   }
 
   /** Set terminal theme dynamically (accesses private renderer) */

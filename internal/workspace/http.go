@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"rexweb/internal/vt"
@@ -58,28 +59,47 @@ func (s *Store) Handler() http.Handler {
 }
 
 type browserWorkspace struct {
-	Sessions []fields `json:"sessions"`
-	View     fields   `json:"view"`
+	InstanceID string   `json:"instance_id"`
+	Sessions   []fields `json:"sessions"`
+	Selection  string   `json:"selection"`
+	View       fields   `json:"view"`
 }
 
 func (s *Store) browserWorkspaceLocked(selected string) (browserWorkspace, []*pane) {
 	item := s.find(selected)
-	if item == nil && len(s.sessions) != 0 {
+	if selected == "" && len(s.sessions) != 0 {
 		item = s.sessions[0]
 	}
+	selection := "selected"
+	if item == nil {
+		selection = "empty"
+		if selected != "" {
+			selection = "missing"
+		}
+	}
 	view, panes := s.browserViewLocked(item)
-	return browserWorkspace{Sessions: s.summariesLocked(), View: view}, panes
+	return browserWorkspace{InstanceID: s.hostID, Sessions: s.summariesLocked(), Selection: selection, View: view}, panes
 }
 
 func (s *Store) browserViewLocked(item *session) (fields, []*pane) {
 	if item == nil {
 		return nil, nil
 	}
-	panes := make([]*pane, 0, len(item.panes))
-	for _, p := range item.panes {
-		panes = append(panes, p)
+	if item.browserView == nil || item.browserRev != item.rev {
+		view := item.view(s.hostID)
+		// Polls usually differ only in terminal metadata. Encode the shared
+		// layout once and never mutate it while an earlier poll is writing.
+		if data, err := json.Marshal(view["windows"]); err == nil {
+			view["windows"] = json.RawMessage(data)
+		}
+		panes := make([]*pane, 0, len(item.panes))
+		for _, p := range item.panes {
+			panes = append(panes, p)
+		}
+		item.browserView, item.browserRev, item.browserPanes = view, item.rev, panes
 	}
-	return item.view(s.hostID), panes
+	// The caller adds live metadata on its own map outside Store.mu.
+	return maps.Clone(item.browserView), item.browserPanes
 }
 
 // Collect terminal metadata after releasing Store.mu. VT parsing or capture in
@@ -88,7 +108,7 @@ func addBrowserMetadata(view fields, panes []*pane) {
 	if view == nil {
 		return
 	}
-	metadata := make(fields, len(panes))
+	metadata := make(map[string]*browserPaneMetadata, len(panes))
 	for _, p := range panes {
 		metadata[p.id] = p.metadataSummary()
 	}
@@ -101,7 +121,7 @@ func (s *Store) list(w http.ResponseWriter, r *http.Request) {
 	if !query.Has("session") {
 		list := s.summariesLocked()
 		s.mu.Unlock()
-		respond(w, fields{"sessions": list}, nil)
+		respond(w, fields{"instance_id": s.hostID, "sessions": list}, nil)
 		return
 	}
 	snapshot, panes := s.browserWorkspaceLocked(query.Get("session"))
@@ -130,6 +150,10 @@ func (s *Store) action(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, invalid("action"))
 		return
 	}
+	if a.InstanceID != "" && a.InstanceID != s.hostID {
+		respond(w, nil, &apiError{http.StatusConflict, "rexweb instance changed; no action was taken"})
+		return
+	}
 	s.mu.Lock()
 	result, err := s.mutateAndNotifyLocked(a)
 	if err != nil {
@@ -138,6 +162,10 @@ func (s *Store) action(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	selected := a.Session
+	// A confirmed end action can offer another session; a poll cannot.
+	if a.Op == "destroy" {
+		selected = ""
+	}
 	if id, ok := result["session_id"].(string); ok {
 		selected = id
 	}
@@ -166,6 +194,10 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 	p := s.lookupPane(r.URL.Query().Get("session"), r.URL.Query().Get("block"))
 	if p == nil {
 		respond(w, nil, missing("pane"))
+		return
+	}
+	if !websocket.IsWebSocketUpgrade(r) {
+		http.Error(w, "WebSocket upgrade required", http.StatusBadRequest)
 		return
 	}
 	offset := int64(-1)
@@ -215,6 +247,7 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 	if writeJSON(ws, "ready", nil) != nil {
 		return
 	}
+	p.redrawTruncatedBrowser(a)
 
 	// Control pongs keep idle browsers attached. Valid browser messages also
 	// prove the peer is alive, even when a relay handles control frames itself.
@@ -307,10 +340,11 @@ func (p *pane) readInput(ws *websocket.Conn, pongs chan<- json.RawMessage, refre
 				return
 			}
 		case "redraw":
+			// Older open pages send this on return or reconnect. Keep their
+			// sockets attached without signalling the foreground job.
 			if string(message[1]) != "null" {
 				return
 			}
-			p.redrawAlternateScreen()
 		case "ping":
 			select {
 			case pongs <- message[1]:

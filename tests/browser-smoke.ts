@@ -3,6 +3,8 @@ import { checkWebAuth } from "./web-auth-browser";
 import { checkViewport } from "./viewport-browser-checks";
 import { checkReplay } from "./replay-browser-checks";
 import { checkAlternateScreen } from "./alternate-screen-browser-checks";
+import { checkSessionRecovery } from "./session-recovery-browser-checks";
+import { checkSessionLifecycle } from "./session-lifecycle-browser";
 import { checkRenderer } from "./renderer-browser-checks";
 import { checkGPU } from "./gpu-browser-checks";
 import { checkBidi } from "./bidi-browser-checks";
@@ -329,11 +331,13 @@ try {
  await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:false});
  await checkReplay(page,`http://${address}`);
  await checkAlternateScreen(page,`http://${address}`);
+ await checkSessionRecovery(page,`http://${address}`);
  await checkRenderer(page);
  await checkGPU(page);
  await checkBidi(page);
  await checkWebAuth();
  await checkUploads();
+ await checkSessionLifecycle();
  assert(!errors.length,"browser exceptions: "+errors.join("; "));
  console.log("Browser smoke passed: mobile/desktop paste, bracketed paste, Unicode chunking, IME, focused-pane routing; one shared keyboard; no page exceptions.");
 } finally {
