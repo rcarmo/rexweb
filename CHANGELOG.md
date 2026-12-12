@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2 — 2026-12-12
+
+- Drop the app-name suffix from browser tab titles. The title still shows the active session and focused pane, with a bell prefix for unread alerts.
+
 ## 0.3.1 — 2026-12-12
 
 - Show the active session and focused pane names in the browser tab title. Unread bells still prefix the title, and reconnects keep the last confirmed names until the workspace is available.

@@ -226,10 +226,10 @@ function updateWorkspaceTitle(next: View | null) {
   titleSession = session;
   titlePane = pane;
   const name = (value: string) => value.replace(/\s+/g, " ").trim() || "Shell";
-  const scope = session ? name(session) + (pane ? ` · ${name(pane)}` : "") : "";
-  // Keep the leading bell reserved for unread terminal bell events, even
-  // when a session's own name starts with that symbol.
-  workspaceTitle = !scope ? baseTitle : scope.startsWith(bellIcon) ? `${baseTitle} — ${scope}` : `${scope} — ${baseTitle}`;
+  const sessionName = session ? name(session) : "";
+  // Quote bell-leading names so only an unread bell can prefix the title.
+  const label = sessionName.startsWith(bellIcon) ? `“${sessionName}”` : sessionName;
+  workspaceTitle = label ? label + (pane ? ` · ${name(pane)}` : "") : baseTitle;
   ringingTitle = `${bellIcon} ${workspaceTitle}`;
 }
 

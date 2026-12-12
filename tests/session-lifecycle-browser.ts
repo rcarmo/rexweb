@@ -143,7 +143,7 @@ export async function checkSessionLifecycle(engine: BrowserType = chromium, also
     await page.locator(".webterm-terminal.-connected").waitFor();
     assert.notEqual(new URL(page.url()).searchParams.get("session"), session);
     assert.equal(await page.locator(".pane").count(), 1);
-    await page.waitForFunction(() => document.title === "Shell · Shell — Rex Workspace");
+    await page.waitForFunction(() => document.title === "Shell · Shell");
     console.log(`${engine.name()}: a real restart preserved the old layout and warned about the new instance until the user chose its default session.`);
   } finally {
     silent?.destroy();

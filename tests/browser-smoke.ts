@@ -281,7 +281,7 @@ try {
  await typeMobile("printf '\\007'\r");
  await leftBell.waitFor({state:'visible'});
  const sessionTitle=(await page.locator('#session-label').textContent())!.trim();
- assert(await rightBell.isHidden()&&await page.title()===`🔔 ${sessionTitle} · bell-check-title — Rex Workspace`,
+ assert(await rightBell.isHidden()&&await page.title()===`🔔 ${sessionTitle} · bell-check-title`,
   'left bell did not prefix the active session and pane title');
  await rightHeader.locator('.pane-label').click();
  assert(await leftBell.isVisible(),'clicking another pane cleared the left bell');
