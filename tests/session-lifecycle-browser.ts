@@ -121,6 +121,7 @@ export async function checkSessionLifecycle(engine: BrowserType = chromium, also
     });
     assert(split.ok);
     await page.waitForFunction(() => document.querySelectorAll(".webterm-terminal.-connected").length === 2);
+    const titleBeforeRestart = await page.title();
     await page.evaluate(() => {
       Object.defineProperty(document, "hidden", { configurable: true, value: true });
       document.dispatchEvent(new Event("visibilitychange"));
@@ -135,12 +136,14 @@ export async function checkSessionLifecycle(engine: BrowserType = chromium, also
     await page.locator("#status").filter({ hasText: "Connected to a different rexweb instance" }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("session"), session, "Restart silently selected another session");
     assert.equal(await page.locator(".pane").count(), 2, "Restart erased the last known layout");
+    assert.equal(await page.title(), titleBeforeRestart, "Restart erased the last verified title");
     assert(await page.getByRole("button", { name: "Close pane", exact: true }).first().isDisabled());
     await page.getByRole("button", { name: "Change session", exact: true }).click();
     await page.getByRole("button", { name: "Shell", exact: true }).click();
     await page.locator(".webterm-terminal.-connected").waitFor();
     assert.notEqual(new URL(page.url()).searchParams.get("session"), session);
     assert.equal(await page.locator(".pane").count(), 1);
+    await page.waitForFunction(() => document.title === "Shell · Shell — Rex Workspace");
     console.log(`${engine.name()}: a real restart preserved the old layout and warned about the new instance until the user chose its default session.`);
   } finally {
     silent?.destroy();

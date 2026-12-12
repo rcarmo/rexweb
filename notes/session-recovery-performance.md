@@ -24,3 +24,7 @@ go tool pprof -top -alloc_space "$profile/workspace.test" "$profile/heap"
 ```
 
 The allocation profile before the pass was dominated by replay copies and rebuilding layout maps. After the pass the largest replay allocation is the required copy for a successful attachment. The browser sample used Chromium's CPU and allocation profilers with a fixed synthetic layout of four windows and eight panes per window. It measures the validator, not WebSocket or rendering costs. Run `make browser-smoke` and `bun tests/session-lifecycle-browser.ts webkit` to verify the behavior under the same scenarios.
+
+## Browser title (v0.3.1)
+
+In headless Chromium on Linux ARM64, an isolated loop ran the title update on a fixed snapshot 100,000 times, with and without an unread bell. After the first update, `document.title` reads fell from one per iteration in v0.3.0 to zero; writes stayed at zero. Chromium's allocation sampler showed no change at whole-byte resolution (about 3 B per iteration without a bell and 1 B with a bell). The browser formats the plain and bell-prefixed titles only when a name changes. This measures the title path alone, not the full workspace poll.

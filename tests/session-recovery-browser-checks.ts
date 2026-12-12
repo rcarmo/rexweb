@@ -26,6 +26,8 @@ export async function checkSessionRecovery(page: Page, origin: string) {
     assert.notEqual(other.view?.session_id, session, "Fixture needs a different default session");
     await page.goto(url);
     await page.waitForFunction(() => document.querySelectorAll(".webterm-terminal.-connected").length === 3);
+    const initialTitle = "Recovery check · Shell — Rex Workspace";
+    await page.waitForFunction(title => document.title === title, initialTitle);
     await page.evaluate(() => Reflect.set(window, "__originalPanes", [...document.querySelectorAll(".pane")]));
 
     const badResponses = [
@@ -41,6 +43,7 @@ export async function checkSessionRecovery(page: Page, origin: string) {
       await status.filter({ hasText: message }).waitFor();
       assert.equal(new URL(page.url()).searchParams.get("session"), session, "Poll changed the requested session");
       assert.equal(await panes.count(), 3, "Poll replaced the layout");
+      assert.equal(await page.title(), initialTitle, "Poll replaced the last confirmed title");
       assert(await page.evaluate(() => [...document.querySelectorAll(".pane")].every((pane, i) =>
         pane === Reflect.get(window, "__originalPanes")[i])), "Poll unmounted a live pane");
       assert(await page.getByRole("button", { name: "Close pane", exact: true }).first().isDisabled());
@@ -80,11 +83,20 @@ export async function checkSessionRecovery(page: Page, origin: string) {
       await page.keyboard.insertText(`printf '\\033]0;RECOVERED-%s\\007' ${i}`);
       await page.keyboard.press("Enter");
       await panes.nth(i).locator(".pane-label").filter({ hasText: `RECOVERED-${i}` }).waitFor();
+      await page.waitForFunction(title => document.title === title, `Recovery check · RECOVERED-${i} — Rex Workspace`);
     }
+    await panes.first().locator(".pane-label").click();
+    await page.waitForFunction(() => document.title === "Recovery check · RECOVERED-0 — Rex Workspace");
+    await action({ op: "rename", session, label: "🔔 Work" });
+    await page.waitForFunction(() => document.title === "Rex Workspace — 🔔 Work · RECOVERED-0");
+    await action({ op: "rename", session, label: "Renamed workspace" });
+    await page.waitForFunction(() => document.title === "Renamed workspace · RECOVERED-0 — Rex Workspace");
 
     await action({ op: "focus-window", session, window: otherWindow });
+    await page.waitForFunction(() => document.title === "Renamed workspace · Shell — Rex Workspace");
     await page.getByRole("button", { name: "Return to Primary", exact: true }).click();
     await page.waitForFunction(() => document.querySelectorAll(".webterm-terminal.-connected").length === 3);
+    await page.waitForFunction(() => document.title === "Renamed workspace · RECOVERED-0 — Rex Workspace");
     assert.equal(new URL(page.url()).searchParams.get("session"), session);
 
     // Let the server accept a mutation, but drop its response. The client

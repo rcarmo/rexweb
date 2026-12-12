@@ -21,6 +21,11 @@ const appearance = matchMedia("(prefers-color-scheme: dark)");
 const panes = new Map<string, { element: HTMLElement; bell: HTMLElement; terminal?: WebTerminal }>();
 const baseTitle = document.title;
 const bellIcon = "🔔";
+let titleSession = "";
+let titlePane = "";
+let workspaceTitle = baseTitle;
+let ringingTitle = `${bellIcon} ${baseTitle}`;
+let appliedTitle = baseTitle;
 const pendingBells = new Map<string, number>();
 const acknowledgedBells = new Map<string, number>();
 const bellKeyPrefix = `rexweb:bell-ack:${new URL(document.baseURI).pathname}:`;
@@ -213,9 +218,27 @@ async function api<T>(path: string, body?: Record<string, unknown>, controller =
   finally { window.clearTimeout(timer); }
 }
 
+function updateWorkspaceTitle(next: View | null) {
+  const session = next ? next.label || "Shell" : "";
+  const focused = activeWindow?.focused_block_id;
+  const pane = next && focused ? next.terminal_metadata[focused]?.title || "Shell" : "";
+  if (session === titleSession && pane === titlePane) return;
+  titleSession = session;
+  titlePane = pane;
+  const name = (value: string) => value.replace(/\s+/g, " ").trim() || "Shell";
+  const scope = session ? name(session) + (pane ? ` · ${name(pane)}` : "") : "";
+  // Keep the leading bell reserved for unread terminal bell events, even
+  // when a session's own name starts with that symbol.
+  workspaceTitle = !scope ? baseTitle : scope.startsWith(bellIcon) ? `${baseTitle} — ${scope}` : `${scope} — ${baseTitle}`;
+  ringingTitle = `${bellIcon} ${workspaceTitle}`;
+}
+
 function renderBells() {
-  const title = pendingBells.size ? `${bellIcon} ${baseTitle}` : baseTitle;
-  if (document.title !== title) document.title = title;
+  const title = pendingBells.size ? ringingTitle : workspaceTitle;
+  if (appliedTitle !== title) {
+    document.title = title;
+    appliedTitle = title;
+  }
   for (const [id, pane] of panes) {
     const hidden = !pendingBells.has(id);
     if (pane.bell.hidden !== hidden) pane.bell.hidden = hidden;
@@ -344,6 +367,8 @@ function selectSession(id: string) {
   workspaceReady = false;
   sessionLabel.textContent = sessionList.find(session => session.session_id === id)?.label || "Sessions";
   render();
+  updateWorkspaceTitle(null);
+  updateBells(null);
   showWorkspaceStatus("Loading workspace…");
   const url = new URL(location.href);
   if (id) url.searchParams.set("session", id);
@@ -379,6 +404,7 @@ function applyWorkspace(snapshot: WorkspaceSnapshot, fromAction = false) {
     render();
   } else setWorkspaceReady(true);
   if (next) updateMetadata(next);
+  updateWorkspaceTitle(next);
   updateBells(next);
   showWorkspaceStatus(uncertainAction ? "The last action could not be confirmed. Check the workspace before repeating it."
     : !next ? "Create or select a session." : !next.windows.length ? "This session has no terminal tabs." : "");

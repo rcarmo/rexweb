@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 — 2026-12-12
+
+- Show the active session and focused pane names in the browser tab title. Unread bells still prefix the title, and reconnects keep the last confirmed names until the workspace is available.
+
 ## 0.3.0 — 2026-12-12
 
 - Keep the selected session and last confirmed layout when a browser request returns another session, fails, or arrives out of date. Warn when the browser reaches a different rexweb instance; a restart still ends in-memory sessions.
