@@ -65,6 +65,44 @@ func keepaliveReady(t *testing.T, conn *websocket.Conn) {
 	}
 }
 
+func TestBrowserViewerHandoffGuardsOwnership(t *testing.T) {
+	p := &pane{history: []byte("output"), end: 6}
+	first, err := p.attach(-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSocket := new(websocket.Conn)
+	if !p.bindBrowserSocket(first, oldSocket) {
+		t.Fatal("could not register first viewer")
+	}
+	second, old, err := p.replaceBrowser(3, new(websocket.Conn))
+	if err != nil || old != oldSocket || second.Reset || string(second.replay) != "put" {
+		t.Fatalf("handoff did not resume at the consumed offset: %+v, %v", second, err)
+	}
+	if p.writeBrowser(first.wake, "stale input") != errPaneAttached || p.resizeForBrowser(first.wake, 80, 24, 0, 0) != errPaneAttached {
+		t.Fatal("replaced viewer may still mutate the PTY")
+	}
+	p.detach(first)
+	if _, err := p.attach(-1); err != errPaneAttached {
+		t.Fatal("detaching the old viewer freed the new viewer's slot")
+	}
+	if metadata := p.metadataSummary(); !metadata.ViewerBusy || !metadata.BrowserViewer {
+		t.Fatal("browser viewer was not advertised")
+	}
+	p.detach(second)
+	native, err := p.attachFor(-1, "native-client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.detach(native)
+	if _, _, err := p.replaceBrowser(-1, new(websocket.Conn)); err != errPaneAttached {
+		t.Fatal("browser handoff displaced a native viewer")
+	}
+	if metadata := p.metadataSummary(); !metadata.ViewerBusy || metadata.BrowserViewer {
+		t.Fatal("native viewer was advertised as replaceable")
+	}
+}
+
 // A peer whose network dies silently stops ponging; the server must reap the
 // stream and release the pane attachment instead of pinning it until TCP
 // retransmission gives up (which blocks reconnects with 409 for minutes).

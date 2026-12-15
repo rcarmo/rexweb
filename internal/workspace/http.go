@@ -190,8 +190,23 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin:      func(*http.Request) bool { return true }, // The gateway checks the browser origin.
 }
 
+const browserViewerReplaced = 4001
+
+func closeReplacedBrowser(ws *websocket.Conn) {
+	_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(browserViewerReplaced, "viewer moved"), time.Now().Add(250*time.Millisecond))
+	_ = ws.Close()
+}
+
 func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
-	p := s.lookupPane(r.URL.Query().Get("session"), r.URL.Query().Get("block"))
+	query := r.URL.Query()
+	takeover := query.Get("takeover") == "1"
+	// The web gateway validates the exact origin. Require it to be present
+	// for a takeover, which can disconnect another browser's viewer.
+	if takeover && r.Header.Get("Origin") == "" {
+		http.Error(w, "origin required for viewer handoff", http.StatusForbidden)
+		return
+	}
+	p := s.lookupPane(query.Get("session"), query.Get("block"))
 	if p == nil {
 		respond(w, nil, missing("pane"))
 		return
@@ -201,7 +216,7 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	offset := int64(-1)
-	if value := r.URL.Query().Get("offset"); value != "" {
+	if value := query.Get("offset"); value != "" {
 		var err error
 		offset, err = strconv.ParseInt(value, 10, 64)
 		if err != nil || offset < 0 {
@@ -209,12 +224,16 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	a, err := p.attach(offset)
-	if err != nil {
-		respond(w, nil, &apiError{http.StatusConflict, err.Error()})
-		return
+	var a attachment
+	if !takeover {
+		var err error
+		a, err = p.attach(offset)
+		if err != nil {
+			respond(w, nil, &apiError{http.StatusConflict, err.Error()})
+			return
+		}
 	}
-	defer p.detach(a)
+	defer func() { p.detach(a) }()
 
 	ws, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -228,6 +247,23 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	ws.SetReadLimit(64 << 10)
+
+	// Don't change ownership on a failed upgrade. The old attachment can
+	// no longer write or resize the PTY once the new owner is installed.
+	if takeover {
+		var old *websocket.Conn
+		a, old, err = p.replaceBrowser(offset, ws)
+		if err != nil {
+			_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "native viewer attached"), time.Now().Add(time.Second))
+			return
+		}
+		if old != nil {
+			closeReplacedBrowser(old)
+		}
+	} else if a.wake != nil && !p.bindBrowserSocket(a, ws) {
+		closeReplacedBrowser(ws)
+		return
+	}
 
 	if writeJSON(ws, "stream", a) != nil {
 		return
@@ -265,7 +301,7 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 	pongs := make(chan json.RawMessage, 1)
 	go func() {
 		defer close(done)
-		p.readInput(ws, pongs, refreshDeadline)
+		p.readInput(ws, a.wake, pongs, refreshDeadline)
 	}()
 
 	var frame [frameBytes]byte
@@ -302,7 +338,7 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (p *pane) readInput(ws *websocket.Conn, pongs chan<- json.RawMessage, refreshDeadline func() error) {
+func (p *pane) readInput(ws *websocket.Conn, owner chan struct{}, pongs chan<- json.RawMessage, refreshDeadline func() error) {
 	for {
 		var message []json.RawMessage
 		if err := ws.ReadJSON(&message); err != nil {
@@ -310,7 +346,7 @@ func (p *pane) readInput(ws *websocket.Conn, pongs chan<- json.RawMessage, refre
 			switch {
 			case errors.As(err, &netErr) && netErr.Timeout():
 				log.Print("browser terminal stream: idle read deadline expired")
-			case !errors.Is(err, net.ErrClosed) && !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway, websocket.CloseNoStatusReceived):
+			case !errors.Is(err, net.ErrClosed) && !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway, websocket.CloseNoStatusReceived, browserViewerReplaced):
 				// Do not log raw errors: they may include client-controlled data.
 				log.Print("browser terminal stream: input read failed")
 			}
@@ -326,7 +362,7 @@ func (p *pane) readInput(ws *websocket.Conn, pongs chan<- json.RawMessage, refre
 		switch kind {
 		case "stdin":
 			var input string
-			if json.Unmarshal(message[1], &input) != nil || p.write(input) != nil {
+			if json.Unmarshal(message[1], &input) != nil || p.writeBrowser(owner, input) != nil {
 				return
 			}
 		case "resize":
@@ -336,7 +372,7 @@ func (p *pane) readInput(ws *websocket.Conn, pongs chan<- json.RawMessage, refre
 				CellHeight    int `json:"cell_height"`
 			}
 			if json.Unmarshal(message[1], &size) != nil || size.Width < 2 || size.Width > 500 ||
-				size.Height < 1 || size.Height > 500 || size.CellWidth < 0 || size.CellWidth > 1024 || size.CellHeight < 0 || size.CellHeight > 1024 || p.resizeCells(size.Width, size.Height, size.CellWidth, size.CellHeight) != nil {
+				size.Height < 1 || size.Height > 500 || size.CellWidth < 0 || size.CellWidth > 1024 || size.CellHeight < 0 || size.CellHeight > 1024 || p.resizeForBrowser(owner, size.Width, size.Height, size.CellWidth, size.CellHeight) != nil {
 				return
 			}
 		case "redraw":

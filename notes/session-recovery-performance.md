@@ -28,3 +28,7 @@ The allocation profile before the pass was dominated by replay copies and rebuil
 ## Browser title (v0.3.1)
 
 In headless Chromium on Linux ARM64, an isolated loop ran the title update on a fixed snapshot 100,000 times, with and without an unread bell. After the first update, `document.title` reads fell from one per iteration in v0.3.0 to zero; writes stayed at zero. Chromium's allocation sampler showed no change at whole-byte resolution (about 3 B per iteration without a bell and 1 B with a bell). The browser formats the plain and bell-prefixed titles only when a name changes. This measures the title path alone, not the full workspace poll.
+
+## Cross-browser handoff
+
+Compared with v0.3.2 on Linux ARM64, cached pane metadata still allocates nothing. A 32-pane workspace snapshot stayed at about 2,594 B and 11 allocations per poll. Reusing the parsed terminal query reduced rejected non-upgrade requests from 1,921 B and 19 allocations to 1,489 B and 15. These are medians of three 250 ms Go benchmark runs (`MetadataSummaryCached`, `BrowserWorkspaceSnapshot`, and `RejectedTerminalUpgrade`).

@@ -295,7 +295,7 @@ function acknowledgeBell(id: string) {
 function updateMetadata(next: View) {
   for(const [id,metadata] of Object.entries(next.terminal_metadata??{})){
     const pane=panes.get(id);if(!pane)continue;
-    pane.terminal?.setViewerBusy(metadata.viewer_busy === true);
+    pane.terminal?.setViewerBusy(metadata.viewer_busy === true, metadata.browser_viewer === true);
     const label=pane.element.querySelector<HTMLElement>('.pane-label');
     if(label){
       const title=metadata.title||'Shell';const pwd=metadata.pwd||'';

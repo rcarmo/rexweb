@@ -559,6 +559,9 @@ class WebTerminal {
   private copyStaged = false;
   private viewer?: TerminalViewer;
   private resumeButton?: HTMLButtonElement;
+  private browserViewer = false;
+  private viewerMoved = false;
+  private takingOver = false;
   private ready = false;
   private exited = false;
 
@@ -1024,27 +1027,34 @@ class WebTerminal {
   }
 
   private canConnect(): boolean {
-    return this.workspaceAvailable && !document.hidden && !this.disposed && !this.exited &&
+    return this.workspaceAvailable && !document.hidden && !this.disposed && !this.exited && !this.viewerMoved &&
       (!this.viewer || this.viewer.active);
   }
 
   /** Connect only after the previous transport's parser callbacks finish. */
-  connect(): void {
+  connect(takeover = false): void {
     if (!this.canConnect() || this.socket || this.connectPending) return;
+    this.takingOver = takeover;
+    if (takeover) this.updateViewerAction();
     this.cancelReconnect();
     this.connectPending = true;
     const epoch = this.streamEpoch;
     this.terminal.write("", () => {
       if (epoch !== this.streamEpoch) return;
       this.connectPending = false;
-      if (this.canConnect() && !this.socket) this.openSocket();
+      if (this.canConnect() && !this.socket) this.openSocket(takeover);
+      else if (takeover) {
+        this.takingOver = false;
+        this.updateViewerAction();
+      }
     });
   }
 
-  private openSocket(): void {
+  private openSocket(takeover: boolean): void {
     const gen = ++this.socketGeneration;
     const url = new URL(this.wsUrl, window.location.href);
     if (this.streamOffset !== undefined) url.searchParams.set("offset", String(this.streamOffset));
+    if (takeover) url.searchParams.set("takeover", "1");
     const socket = this.socket = new WebSocket(url);
     socket.binaryType = "arraybuffer";
     this.lastMessageAt = Date.now();
@@ -1052,7 +1062,7 @@ class WebTerminal {
     this.readyTimer = window.setTimeout(() => {
       if (this.socket === socket && !this.ready) this.dropSocket(socket);
     }, 25000);
-    socket.addEventListener("close", () => this.dropSocket(socket));
+    socket.addEventListener("close", event => this.dropSocket(socket, event.code === 4001));
     socket.addEventListener("message", (event) => {
       if (this.socket !== socket || gen !== this.socketGeneration) return;
       this.handleMessage(event.data, gen);
@@ -1064,9 +1074,11 @@ class WebTerminal {
     this.readyTimer = undefined;
   }
 
-  private dropSocket(socket: WebSocket): void {
+  private dropSocket(socket: WebSocket, moved = false): void {
     if (this.socket !== socket) return;
     this.socket = null;
+    this.viewerMoved = moved;
+    this.takingOver = false;
     this.ready = false;
     this.pendingStdin = "";
     window.clearTimeout(this.pendingStdinTimer);
@@ -1078,6 +1090,7 @@ class WebTerminal {
     this.element.classList.remove("-connected");
     if (!this.exited) {
       this.element.classList.add("-disconnected");
+      this.updateViewerAction();
       this.scheduleReconnect();
     }
   }
@@ -1093,12 +1106,16 @@ class WebTerminal {
       this.messageQueue.length = 0;
     } else if (this.ready) this.sendSize();
     else this.connect();
-    if (this.resumeButton && !this.viewer?.active) this.resumeButton.disabled = !available;
+    this.updateViewerAction();
   }
 
-  setViewerBusy(busy: boolean): void {
+  setViewerBusy(busy: boolean, browser: boolean): void {
     if (this.element.classList.contains("-viewer-busy") !== busy)
       this.element.classList.toggle("-viewer-busy", busy);
+    if (this.browserViewer !== browser) {
+      this.browserViewer = browser;
+      this.updateViewerAction();
+    }
   }
 
   private pauseViewer(): void {
@@ -1109,16 +1126,47 @@ class WebTerminal {
     const socket = this.socket; this.socket = null; socket?.close();
     this.element.classList.remove('-connected', '-disconnected');
     this.element.classList.add('-paused');
+    this.takingOver = false;
+    this.updateViewerAction();
+  }
+
+  private updateViewerAction(): void {
+    const localPause = !this.viewer?.active && this.element.classList.contains('-paused');
+    const remotePause = this.viewer?.active && this.element.classList.contains('-disconnected') &&
+      (this.browserViewer || this.viewerMoved);
+    if ((!localPause && !remotePause) || this.exited) {
+      this.resumeButton?.remove(); this.resumeButton = undefined;
+      return;
+    }
     if (!this.resumeButton) {
       const button = document.createElement('button');
+      button.type = 'button';
       button.className = 'terminal-resume';
-      button.textContent = 'Active in another tab · Resume here';
-      button.setAttribute('aria-label', 'Resume terminal in this tab');
-      this.addTrackedListener(button, 'click', () => { if (this.workspaceAvailable) this.viewer?.resume(); this.focus(); });
+      // Register directly: the button is frequently remounted and has the
+      // same lifetime as its listener, not the terminal's listener registry.
+      button.addEventListener('click', () => {
+        if (!this.workspaceAvailable || this.ready || this.takingOver) return;
+        if (!this.viewer?.active) {
+          this.viewerMoved = false;
+          this.viewer?.resume();
+        } else {
+          if (this.connectPending) return;
+          const takeover = this.browserViewer;
+          if (this.socket) this.dropSocket(this.socket);
+          this.viewerMoved = false;
+          this.connect(takeover);
+        }
+        this.focus();
+      });
       this.element.append(button); this.resumeButton = button;
     }
-    this.resumeButton.disabled = !this.workspaceAvailable;
-    this.resumeButton.textContent = 'Active in another tab · Resume here';
+    const remoteLabel = this.takingOver ? 'Connecting…' : this.browserViewer ? 'Take over here' : 'Reconnect here';
+    const text = localPause ? 'Active in another tab · Resume here' : remoteLabel;
+    if (this.resumeButton.textContent !== text) this.resumeButton.textContent = text;
+    const label = localPause ? 'Resume terminal in this tab' : remoteLabel;
+    if (this.resumeButton.getAttribute('aria-label') !== label) this.resumeButton.setAttribute('aria-label', label);
+    const disabled = !this.workspaceAvailable || this.takingOver;
+    if (this.resumeButton.disabled !== disabled) this.resumeButton.disabled = disabled;
   }
 
   /** History and live bytes share the same cursor. Only live output may generate input. */
@@ -1175,6 +1223,7 @@ class WebTerminal {
           this.clearReadyDeadline();
           this.fit();
           this.ready = true;
+          this.takingOver = false;
           this.reconnectAttempts = 0;
           this.element.classList.add("-connected");
           this.element.classList.remove("-disconnected", "-paused");
@@ -1192,6 +1241,7 @@ class WebTerminal {
       case "exit":
         this.ready = false;
         this.exited = true;
+        this.updateViewerAction();
         this.clearReadyDeadline();
         this.cancelReconnect();
         this.element.classList.add("-exited");
@@ -1203,6 +1253,7 @@ class WebTerminal {
     if (this.disposed) return;
     this.ready = false;
     this.connectPending = false;
+    this.takingOver = false;
     this.streamEpoch++;
     this.streamOffset = undefined;
     this.pendingStdin = "";

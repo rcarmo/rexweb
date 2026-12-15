@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.3 — 2026-12-15
+
+- Use **Take over here** to reconnect to a pane held by another browser. The shell keeps running and retained output is replayed. Automatic retries do not take over a pane, and browser handoff never displaces a native Rex viewer.
+
 ## 0.3.2 — 2026-12-12
 
 - Drop the app-name suffix from browser tab titles. The title still shows the active session and focused pane, with a bell prefix for unread alerts.

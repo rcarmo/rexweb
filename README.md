@@ -24,8 +24,10 @@ Desktop keyboard input and composition use the terminal's real textarea, with
 its caret anchored to the focused pane. Same-origin browser tabs and iframes
 hand off a pane's single viewer connection. A paused view offers **Resume
 terminal in this tab**; this preserves the server session and never replays
-keyboard input. Coordination is limited to the same browser profile and origin;
-the server's native single-viewer guard still applies to other clients.
+keyboard input. To move a stuck pane from another browser, profile, or device,
+open the same workspace and click **Take over here** on that pane. Only the
+browser connection moves; the shell keeps running. Ordinary reconnects do not
+steal the viewer, and browser takeover cannot disconnect a native Rex client.
 
 ## Search and input
 

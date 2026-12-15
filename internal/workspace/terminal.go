@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"github.com/gorilla/websocket"
 	"golang.org/x/sys/unix"
 	"rexweb/internal/vt"
 )
@@ -43,6 +44,8 @@ type pane struct {
 	lagging  bool
 	finished bool
 
+	browserSocket *websocket.Conn
+
 	lastRedraw time.Time
 
 	// cached metadata for the periodic browser poll; recomputed only when the
@@ -51,7 +54,6 @@ type pane struct {
 	cachedMetaRev  uint64
 	cachedFinished bool
 	cachedErr      bool
-	cachedBusy     bool
 }
 
 type attachment struct {
@@ -269,6 +271,39 @@ func (p *pane) attachViewer(offset int64, consumer string, browser bool) (attach
 	if p.updates != nil || p.browser != nil {
 		return attachment{}, errPaneAttached
 	}
+	return p.attachLocked(offset, consumer, browser), nil
+}
+
+func (p *pane) bindBrowserSocket(a attachment, ws *websocket.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.browser != a.wake {
+		return false
+	}
+	p.browserSocket = ws
+	return true
+}
+
+func (p *pane) replaceBrowser(offset int64, ws *websocket.Conn) (attachment, *websocket.Conn, error) {
+	// Complete in-flight input before changing owners. Match writeBrowser's
+	// lock order, and leave all socket I/O to the caller.
+	p.inputMu.Lock()
+	defer p.inputMu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.updates != nil {
+		return attachment{}, nil, errPaneAttached
+	}
+	old := p.browserSocket
+	p.browser, p.browserSocket = nil, nil
+	a := p.attachLocked(offset, "", true)
+	if a.wake != nil {
+		p.browserSocket = ws
+	}
+	return a, old, nil
+}
+
+func (p *pane) attachLocked(offset int64, consumer string, browser bool) attachment {
 	oldest := max(0, p.end-historyBytes)
 	reset := offset < oldest || offset > p.end
 	if reset {
@@ -294,7 +329,7 @@ func (p *pane) attachViewer(offset int64, consumer string, browser bool) (attach
 			p.updates, p.consumer = a.live, consumer
 		}
 	}
-	return a, nil
+	return a
 }
 
 // redrawTruncatedBrowser runs only after a successful upgrade and replay of
@@ -349,7 +384,7 @@ func (p *pane) detach(a attachment) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if a.wake != nil && p.browser == a.wake {
-		p.browser = nil
+		p.browser, p.browserSocket = nil, nil
 	}
 	if a.live != nil && p.updates == a.live {
 		p.updates, p.consumer = nil, ""
@@ -366,6 +401,22 @@ func (p *pane) ended() bool {
 func (p *pane) write(input string) error {
 	p.inputMu.Lock()
 	defer p.inputMu.Unlock()
+	return p.writeLocked(input)
+}
+
+func (p *pane) writeBrowser(owner chan struct{}, input string) error {
+	p.inputMu.Lock()
+	defer p.inputMu.Unlock()
+	p.mu.Lock()
+	active := owner != nil && p.browser == owner
+	p.mu.Unlock()
+	if !active {
+		return errPaneAttached
+	}
+	return p.writeLocked(input)
+}
+
+func (p *pane) writeLocked(input string) error {
 	if err := p.file.SetWriteDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		return err
 	}
@@ -378,8 +429,15 @@ func (p *pane) resize(cols, rows int) error {
 }
 
 func (p *pane) resizeCells(cols, rows, width, height int) error {
+	return p.resizeForBrowser(nil, cols, rows, width, height)
+}
+
+func (p *pane) resizeForBrowser(owner chan struct{}, cols, rows, width, height int) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if owner != nil && p.browser != owner {
+		return errPaneAttached
+	}
 	if width == 0 && height == 0 {
 		width, height = int(p.size.X)/int(p.size.Cols), int(p.size.Y)/int(p.size.Rows)
 	}
@@ -450,28 +508,30 @@ func (p *pane) metadata() vt.Info {
 }
 
 type browserPaneMetadata struct {
-	Title       string `json:"title"`
-	PWD         string `json:"pwd"`
-	Revision    uint64 `json:"revision"`
-	State       string `json:"state"`
-	App         string `json:"app,omitempty"`
-	Message     string `json:"message,omitempty"`
-	StatusTitle string `json:"status_title,omitempty"`
-	Progress    *int   `json:"progress,omitempty"`
-	BellCount   uint64 `json:"bell_count,omitempty"`
-	ViewerBusy  bool   `json:"viewer_busy,omitempty"`
+	Title         string `json:"title"`
+	PWD           string `json:"pwd"`
+	Revision      uint64 `json:"revision"`
+	State         string `json:"state"`
+	App           string `json:"app,omitempty"`
+	Message       string `json:"message,omitempty"`
+	StatusTitle   string `json:"status_title,omitempty"`
+	Progress      *int   `json:"progress,omitempty"`
+	BellCount     uint64 `json:"bell_count,omitempty"`
+	ViewerBusy    bool   `json:"viewer_busy,omitempty"`
+	BrowserViewer bool   `json:"browser_viewer,omitempty"`
 }
 
 func (p *pane) metadataSummary() *browserPaneMetadata {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	stateErr := p.stateErr != nil
-	busy := p.browser != nil || p.updates != nil
+	browser := p.browser != nil
+	busy := browser || p.updates != nil
 	rev := uint64(0)
 	if p.state != nil {
 		rev = p.state.Revision()
 	}
-	if p.cachedMeta != nil && p.cachedMetaRev == rev && p.finished == p.cachedFinished && stateErr == p.cachedErr && busy == p.cachedBusy {
+	if p.cachedMeta != nil && p.cachedMetaRev == rev && p.finished == p.cachedFinished && stateErr == p.cachedErr && busy == p.cachedMeta.ViewerBusy && browser == p.cachedMeta.BrowserViewer {
 		// The authoritative VT state and exit status are unchanged since the
 		// last poll; reuse the previously built fields instead of copying
 		// and re-sorting every 1.5s.
@@ -481,7 +541,7 @@ func (p *pane) metadataSummary() *browserPaneMetadata {
 	if rev != 0 {
 		info = p.state.Info()
 	}
-	result := &browserPaneMetadata{Title: info.Title, PWD: info.PWD, Revision: info.Revision, BellCount: info.BellCount, ViewerBusy: busy}
+	result := &browserPaneMetadata{Title: info.Title, PWD: info.PWD, Revision: info.Revision, BellCount: info.BellCount, ViewerBusy: busy, BrowserViewer: browser}
 	priority := map[string]int{"idle": 1, "done": 2, "working": 3, "blocked": 4, "error": 5}
 	var selected vt.Status
 	rank := 0
@@ -513,6 +573,5 @@ func (p *pane) metadataSummary() *browserPaneMetadata {
 	p.cachedMetaRev = info.Revision
 	p.cachedFinished = p.finished
 	p.cachedErr = stateErr
-	p.cachedBusy = busy
 	return result
 }

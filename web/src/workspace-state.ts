@@ -19,6 +19,7 @@ export interface TerminalMetadata {
   progress?: number;
   bell_count?: number;
   viewer_busy?: boolean;
+  browser_viewer?: boolean;
 }
 export interface View extends Session {
   terminal_metadata: Record<string, TerminalMetadata>;
@@ -78,6 +79,7 @@ function validView(view: unknown, sessions: Set<string>): boolean {
       (meta.bell_count !== undefined && !revision(meta.bell_count)) ||
       (meta.progress !== undefined && !revision(meta.progress)) ||
       (meta.viewer_busy !== undefined && typeof meta.viewer_busy !== "boolean") ||
+      (meta.browser_viewer !== undefined && typeof meta.browser_viewer !== "boolean") ||
       (meta.app !== undefined && typeof meta.app !== "string") ||
       (meta.message !== undefined && typeof meta.message !== "string") ||
       (meta.status_title !== undefined && typeof meta.status_title !== "string")) return false;
