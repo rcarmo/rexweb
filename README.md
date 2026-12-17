@@ -8,7 +8,7 @@ Based on [rcarmo/webterm](https://github.com/rcarmo/webterm), with its webterm c
 
 ## Build and run
 
-This is the Go version, which I personally prefer for speed of iteration, You can also check out the `rust` branch, which is a direct port and 100% aligned.
+This is the Go version, which I personally prefer for speed of iteration, You can also check out the `rust` branch, which is a direct port and roughly aligned, but sparks no joy and is generally a waste of compute resources unless you've bought into the Rust hype.
 
 Build dependencies: Go 1.26 or later, Bun, Git and make. Runtime: Linux, `/bin/sh` (or your chosen shell), system tools and unprivileged user namespaces. No Bun, Docker, external sandbox program, frontend directory or Go installation is needed on the target machine.
 
