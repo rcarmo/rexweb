@@ -1,16 +1,22 @@
 # rexweb
 
-A single-binary Linux terminal service with an embedded browser client and a Rex-compatible native endpoint. Web, remote Rex and local Rex clients operate on the same sessions, tabs and tiled panes. The service runs as one unprivileged account, in the foreground, under systemd or directly from a terminal.
+rexweb runs Linux terminals in your browser. The browser and compatible Rex
+clients share the same sessions, tabs and panes. It runs as a normal user in
+the foreground, either directly or under systemd.
 
-Based on [rcarmo/webterm](https://github.com/rcarmo/webterm), with its webterm components and pinned Ghostty WASM renderer. Independent of Superlogical Rex. No proprietary Rex executable is bundled.
+[Download for Linux ARM64 or AMD64](https://github.com/rcarmo/rexweb/releases/latest).
+The single Go binary includes the web client and its assets.
 
-![rexweb workspace with a full-height build pane on the left and service log and layout commands stacked on the right](docs/three-pane-workspace.png)
+![Three terminal panes showing build checks, a service log and layout commands](docs/three-pane-workspace.png)
+
+The client uses [webterm](https://github.com/rcarmo/webterm) and Ghostty WASM.
+rexweb is independent of Superlogical Rex and does not bundle its executable.
 
 ## Build and run
 
-This is the Go version, which I personally prefer for speed of iteration, You can also check out the `rust` branch, which is a direct port and roughly aligned, but sparks no joy and is generally a waste of compute resources unless you've bought into the Rust hype.
+I find Go quicker to work in. The `rust` branch is a port and may differ.
 
-Build dependencies: Go 1.26 or later, Bun, Git and make. Runtime: Linux, `/bin/sh` (or your chosen shell), system tools and unprivileged user namespaces. No Bun, Docker, external sandbox program, frontend directory or Go installation is needed on the target machine.
+To build from source, install Go 1.26 or later, Bun, Git and make:
 
 ```sh
 make install-dev
@@ -18,164 +24,131 @@ make build
 bin/rexweb
 ```
 
-Open <http://127.0.0.1:8080>. The binary works from any working directory. Browser disconnects leave shells running; reconnects replay up to 512 KiB per pane. Stopping or restarting the service ends shells and discards the in-memory layout and output. Workspace files remain on disk. Set `-workspace` to reuse a private directory outside the service account's home; the default is a fresh temporary directory whose path is logged at startup.
+Open <http://127.0.0.1:8080>. To run a downloaded binary, you need Linux, a
+shell (`/bin/sh` by default), system tools and unprivileged user namespaces.
+The binary works from any directory. You need neither Go nor Bun at run time.
 
-Desktop keyboard input and composition use the terminal's real textarea, with
-its caret anchored to the focused pane. Same-origin browser tabs and iframes
-hand off a pane's single viewer connection. A paused view offers **Resume
-terminal in this tab**; this preserves the server session and never replays
-keyboard input. To move a stuck pane from another browser, profile, or device,
-open the same workspace and click **Take over here** on that pane. Only the
-browser connection moves; the shell keeps running. Ordinary reconnects do not
-steal the viewer, and browser takeover cannot disconnect a native Rex client.
+Closing a browser tab leaves its shells running. On reconnect, each pane can
+replay up to 512 KiB of output. **Stopping or restarting rexweb ends the shells
+and discards their layouts and output.** Workspace files remain on disk. Set
+`-workspace` to reuse a private directory outside the service account's home.
+By default, rexweb creates a temporary directory and logs its path at startup.
+
+Each pane allows one live viewer. Use **Resume terminal in this tab** if the pane
+is open in another tab of the same browser. From a different browser or device,
+use **Take over here**. This moves the connection without restarting the shell
+or resending input. Automatic retries never take over, and browser takeover
+cannot disconnect a native Rex viewer.
 
 ## Pane layout
 
-Open the command palette to **Move Pane to Tab…**, **Move Pane to New Tab**,
-or swap the focused pane with a neighbour using **Move Pane Left/Right/Up/Down**.
-On Mac, use **Shift–Option–Command–arrow** for directional swaps.
+- Use **Move Pane to Tab…** or **Move Pane to New Tab** in the command palette.
+  A direct move puts the pane to the right of the destination's focused pane.
+- Use **Move Pane Left/Right/Up/Down** to swap with a neighbour. On Mac, use
+  **Shift–Option–Command–arrow**.
+- Drag a pane header to a highlighted split edge, onto another tab, or between
+  tabs to make a new one. On Mac, you can also Command-drag the pane body.
+  Hover over a tab to preview it without switching the shared active tab.
+  Press Escape to cancel. On touch screens, use the palette.
+- Use **Zoom Pane** to fill the tab or **Restore Pane** to bring back the splits.
+  On Mac, toggle with **Shift–Command–Return**. On a phone, tap the pane's zoom
+  button. The other shells keep running.
 
-Drag a pane header (or Command-drag the pane body on Mac) to a highlighted split
-edge, onto another tab, or between tabs to create a tab there. Hover over a
-destination tab to preview its layout without switching the shared active tab.
-Press Escape to cancel. A direct move to another tab places the pane to the
-right of that tab’s focused pane. On touch screens, the same moves are
-available from the command palette.
-
-Use **Zoom Pane** in a pane header or the command palette to fill the tab’s
-terminal area. **Restore Pane** returns to the previous split sizes. On Mac,
-use **Shift–Command–Return** to toggle. On a phone, tap the pane’s zoom control;
-it does not require browser full screen. Other panes keep running.
-
-With the official Rex CLI, use `rex move BLOCK_ID right ANCHOR_ID` to relocate
-a pane, `rex swap BLOCK_ID OTHER_ID` to exchange panes, and `rex zoom` to toggle
-zoom. Move and swap work on tiled panes in the same or different tabs within one
-session. They keep the existing shells and their retained output.
+With the official Rex CLI, use `rex move BLOCK_ID right ANCHOR_ID`,
+`rex swap BLOCK_ID OTHER_ID`, or `rex zoom`. Move and swap work on tiled
+panes in one session, including across tabs. They keep the shells and output.
 
 ## Search and input
 
-Use **Ctrl+F / ⌘F** or the magnifying-glass button to search the focused pane.
-Enter moves to an older match; Shift+Enter moves to a newer match. The arrow
-buttons do the same, and Escape closes search. Switching panes changes the
-search target. Search covers the active screen and retained history loaded in
-that renderer, not every session or output already discarded by the server.
-Literal matching uses ASCII case folding. The search bar also offers case-sensitive,
-whole-word and regex modes. Advanced searches use a linear-time RE2JS matcher,
-not JavaScript backtracking regex; unsupported syntax is shown as an error.
-Snapshots are built cooperatively, with limits of 500,000 cells/1 MiB of text
-and 10,000 matches. Partial counts are marked with '+'. Queries are limited
-to 1024 characters.
+Use **Ctrl+F / ⌘F** to search the focused pane, including its loaded history.
+Press Enter for an older match, Shift+Enter for a newer one, and Escape to close.
+Search supports case-sensitive, whole-word and regular expression modes. It
+caps queries at 1,024 characters and shows `+` when a count is partial. See
+[SPEC.md](SPEC.md) for search limits and syntax.
 
-One shared mobile keyboard/input follows the active pane's cursor, including
-horizontal movement, scrolling and resizing. The workspace follows Safari's
-visual viewport when its keyboard or input accessory pans/resizes the view; the
-whole native caret box stays within the visible area. Pinch zoom is not treated
-as a keyboard resize. Native Copy uses the current terminal selection. Text paste retains sanitisation and bracketed-paste handling.
-Large output is parsed cooperatively so the page can remain interactive;
-reconnect offsets and input readiness wait for parser consumption.
-
-Selections are anchored in the client VT core and copied through its formatter.
-Alt-drag selects a rectangle; Shift/Alt selection gestures override application
-mouse reporting. Cell pitch and baseline resolve to physical pixels, including
-fractional DPR, and owning-window resize/DPR changes trigger a full repaint.
-
-Kitty graphics use core-resolved viewport rectangles, layers, source crops and
-content generations. The client keeps bounded owned pixel snapshots and schedules
-animation through core deadlines, with reset/suspend/DEC-hold cleanup. The server
-VT accepts images with a 16 MiB storage budget and a bounded Go PNG decoder
-(8 MiB encoded input, up to 4096 per dimension/4 million pixels), so it can supply
-correct protocol acknowledgements while remaining file/network independent.
+Alt-drag selects a rectangle. Shift or Alt lets you select text in programs that
+use the mouse. Copy uses the current selection. Paste sanitises text and supports
+bracketed paste. On mobile, one keyboard follows the focused pane's cursor, even
+when Safari moves or resizes the visible area. Pinch zoom stays available.
 
 ## Optional rendering modes
 
-The command palette offers **Try WebGPU compositor (reload)** and
-**Enable RTL/BiDi (reload)**. The equivalent URL options are
-`?renderer=webgpu` and `?bidi=1`; combine them with `&`. Reloading reconnects
-to the same server session and does not restart its shells. Both options are off
-by default and can be disabled through the palette.
+Both modes are off by default. Change them in the command palette or use
+`?renderer=webgpu` and `?bidi=1`. Join the options with `&`. Reloading
+reconnects to the same session.
 
-WebGPU requires a supported secure browser context (HTTPS or localhost). It uses
-Canvas glyph rasterization with GPU composition/presentation, not GPU-side text
-layout. Missing adapters, initialization errors, device loss and oversized GPU
-textures fall back to Canvas without discarding VT state or selection. Additional
-GPU texture storage is capped at 64 MiB per pane. GPU display behaviour has not
-been validated in this development environment.
+- **Try WebGPU compositor (reload):** requires HTTPS or localhost and a
+  supported browser. Canvas draws the text; the GPU combines the layers.
+  rexweb falls back to Canvas if the GPU is unavailable or fails. GPU display
+  output has not been tested on the development host.
+- **Enable RTL/BiDi (reload):** reorders text within each row. Copy keeps text
+  in logical order. This mode does not shape Arabic letters or lay out text
+  across rows. Leave it off if the terminal program handles its own layout.
 
-RTL/BiDi reorders cells within each row, keeping an LTR paragraph base and logical
-server/core storage. Cursor/IME anchors, links, search highlighting, selection
-and application mouse reports use the same coordinate map. Linear Copy preserves
-logical text; rectangular Copy takes a visual box and emits its cells in logical
-order per row. The mode uses Unicode 13 BiDi tables, does not add Arabic
-joining/shaping or cross-row paragraph layout, and leaves rows containing Kitty
-Unicode image placeholders in logical order. Leave it off for applications that
-perform their own BiDi layout.
+rexweb supports Kitty graphics. See [SPEC.md](SPEC.md#resolved-image-frames)
+for image limits and how rendering works.
 
 ## Images and files
 
-Enable uploads explicitly with a web password:
+Uploads are off by default. Enable them with a web password:
 
 ```sh
 rexweb -mode both -uploads -password-file /private/config/web-password
 ```
 
-Use **Upload files…** in the command palette, paste a clipboard image, or drop
-files onto a pane. Each file is stored under a generated name inside the service
-workspace. The quoted path is inserted into the initiating pane without Enter;
-commands are never run automatically. A file is limited to 16 MiB, a paste/drop
-to eight files, and the server to four simultaneous uploads. HTTP uploads require
-both authentication and a matching Origin, including on loopback. Interrupted
-uploads are removed and completed files are committed without overwriting an
-existing file. The selected workspace directory is pinned by a directory handle,
-so replacement symlinks cannot redirect writes. Uploaded files persist until you
-remove them from the workspace. Uploads have no automatic retry.
+Choose **Upload files…**, paste a clipboard image, or drop files onto a pane.
+rexweb saves each file under a generated name in the workspace and pastes its
+quoted path into the pane without pressing Enter. Remove saved files when you
+no longer need them.
+
+Limits: 16 MiB per file, eight files per paste or drop, and four uploads at a
+time. Uploads require a login and matching Origin, even on loopback. rexweb
+removes partial files and never overwrites an existing file or retries a failed
+upload. See [SPEC.md](SPEC.md#web-imagefile-uploads) for the upload rules.
 
 ## Program status and prompts
 
-Panes show reported working, blocked, done or error states, optional progress,
-and terminal titles/cwd. These come from OSC 7501/OSC 0/2/7 reports; the service
-does not guess arbitrary applications' activity. Native Rex `program_status`,
-`title` and `pwd` read the same server-side state.
+Panes show titles, working directories and progress when programs report them.
+Rex `title`, `pwd` and `program_status` read the same data. The browser tab
+title shows the session and focused pane, with a bell for unread alerts.
 
-The command palette offers **Previous prompt** and **Next prompt**. Supported
-default sh/bash/zsh shells emit OSC 133 prompt boundaries. Startup files can
-replace PS1; other shells need their own integration. Navigation follows marks
-retained in the focused renderer and sends no keyboard input to the shell.
+Use **Previous prompt** and **Next prompt** in the palette to jump between
+recorded prompts. The default sh, bash and zsh setups add OSC 133 prompt marks.
+Shell startup files can replace these settings. Jumping sends no shell input.
 
 ## Capture and export
 
-The service keeps parsed VT state for every pane, even without a browser attached.
-Use the command palette to export the focused terminal as text, HTML or VT.
-The official Rex CLI can capture the same authoritative screen and history:
+Use the palette to export the focused pane as text, HTML or VT. The server
+tracks the screen and scrollback even with no viewer. The Rex CLI can capture
+the same output:
 
 ```sh
 rex -S /run/user/1000/rexweb/session.sock --autostart=false capture -s work --trim
 ```
 
-The VT engine shares a compilation cache but isolates each terminal's memory,
-with a 64 MiB per-module limit, 16 MiB/2000-line scrollback limits and bounded
-execution calls. Exports are limited to 4 MiB. Native Rex exports paginate large
-content with `max_bytes` and `blob_read`; retained export blobs are bounded and
-expire after five minutes. HTML exports are offline documents with unsafe links
-removed and scripts blocked. Capture describes the active screen; it does not
-keep shell processes alive across a service restart. The service owns terminal query replies; the embedded browser suppresses local
-parser replies to prevent duplicate input.
+Scrollback is limited to 2,000 lines or 16 MiB per pane, and exports to 4 MiB.
+HTML exports work offline, block scripts and remove unsafe links. See
+[SPEC.md](SPEC.md#authoritative-capture) for export formats and limits.
 
 ## Choose listeners
 
 ```sh
-# Browser plus private local Rex socket (default).
+# Browser and private Unix socket (default).
 rexweb -mode web
 
-# Native Rex TCP plus private local Rex socket; no browser listener.
+# Rex over TCP and the private Unix socket, with no browser listener.
 rexweb -mode rex -rex-listen 127.0.0.1:7297
 
-# Browser and native Rex TCP, sharing sessions.
+# Browser and Rex over TCP, sharing sessions.
 rexweb -mode both -listen 127.0.0.1:8080 -rex-listen 127.0.0.1:7297
 ```
 
-The local socket defaults to `$XDG_RUNTIME_DIR/rexweb/session.sock`, falling back to the user's cache directory when XDG_RUNTIME_DIR is unset. Its directory is private and its mode is 0600. A lifetime lock prevents two services from replacing the same socket. Use `-session-socket /absolute/private/path/session.sock` to choose another instance. The socket speaks the native Rex protocol, not the browser REST API.
+The private Rex socket has mode `0600` and defaults to
+`$XDG_RUNTIME_DIR/rexweb/session.sock`. If `XDG_RUNTIME_DIR` is unset, rexweb
+uses the user's cache directory. Set `-session-socket /absolute/private/path/session.sock`
+to run another instance. A lock keeps two instances from replacing the same socket.
 
-With the official Rex CLI installed separately:
+Install the official Rex CLI separately. Replace the socket path below with yours:
 
 ```sh
 rex -S /run/user/1000/rexweb/session.sock --autostart=false ls
@@ -185,44 +158,51 @@ rex -S /run/user/1000/rexweb/session.sock --autostart=false send -s work 'ls'
 rex -S /run/user/1000/rexweb/session.sock --autostart=false send-key -s work enter
 ```
 
-In Rex.app, add `http://127.0.0.1:7297` as a remote host when native TCP is enabled. The adapter supports Rex protocol revision 12: session management, tabs, tiled splits, terminal input and output. Newer clients must support revision 12.
-
-One live viewer per pane is supported. Close a browser pane/tab viewer before attaching that pane from Rex, or use another pane. Native resume, floating panes, Lua, command-layout options, the full automation/discovery API and multi-user login are unsupported. Unsupported methods fail explicitly. See [SPEC.md](SPEC.md).
+With native TCP enabled, add `http://127.0.0.1:7297` as a remote host in Rex.app.
+Clients must support Rex API revision 12. Close the browser tab before opening
+the same pane in Rex. Closing the pane itself ends its shell. rexweb does not
+support native stream resume, floating panes, Lua, command layouts or multi-user
+login. See [SPEC.md](SPEC.md#native-rex) for the supported methods.
 
 ## Reverse proxy URL prefixes
-
-To serve the web client below a path, configure the same prefix on the service
-and preserve it when proxying HTTP requests and WebSocket upgrades:
 
 ```sh
 rexweb -base-path /terminal/ -public-url https://terminal.example
 ```
 
-Open `https://terminal.example/terminal/`. The prefix must begin and end with
-`/`; it defaults to `/`. CSS, fonts, JavaScript, WASM, API requests and terminal
-WebSockets resolve below that prefix. Existing authentication and Host/Origin
-checks still apply. This option does not change the frame policy or native Rex
-listener paths. A trusted embedding gateway can set its own frame policy after
-authenticating the request. Route HTTP and terminal WebSockets to the same rexweb process; independent instances do not share sessions.
+Open <https://terminal.example/terminal/>. The prefix defaults to `/` and must
+begin and end with `/`. Keep it on HTTP requests and WebSocket upgrades. Route
+both to the same rexweb process; separate processes do not share sessions.
+This setting leaves native Rex paths and frame policy unchanged. A trusted
+embedding gateway may set its own frame policy after authenticating the request.
 
 ## If a workspace disappears
 
-If rexweb cannot verify your selected session, it keeps the URL and the last confirmed layout instead of opening a different session. Check the session picker and workspace tabs. If another client changed the active tab, use **Return to…** to reopen the previous one.
+rexweb keeps the selected URL and last confirmed layout if it cannot verify a
+session. Check the session picker and tabs. If another client switched tabs,
+use **Return to…** to go back.
 
-A different instance can mean either a restart or a proxy routing requests to another backend. For a systemd user service, check `journalctl --user -u rexweb` around the interruption; omit `--user` for a system service. Compare the instance ID in the `Ready:` lines and look for a shutdown or crash. A browser disconnect does not end a session, but rexweb cannot recover shells after its process stops. Workspace files are not affected.
+A different instance ID can mean a restart or a proxy sending requests to
+another process. Check `journalctl --user -u rexweb` around the interruption
+(omit `--user` for a system service). Compare the IDs in the `Ready:` lines
+and look for a shutdown or crash. A stopped service cannot recover its shells.
 
 ## Remote access
 
-Prefer SSH forwarding. It adds authentication and encryption without exposing a shell service to the network:
+Prefer SSH forwarding. Run rexweb in `-mode both` on the server, then run this
+on your computer:
 
 ```sh
-# On the server, run -mode both. On your computer:
 ssh -N user@server -L 8080:127.0.0.1:8080 -L 7297:127.0.0.1:7297
 ```
 
-Use <http://127.0.0.1:8080> in the browser or `http://127.0.0.1:7297` in Rex. Alternatively forward the private Unix socket for a native client. Anyone on the server who can reach a loopback TCP listener has access unless web password authentication is configured. Local socket permissions restrict access to its owner.
+Open <http://127.0.0.1:8080> in the browser or use `http://127.0.0.1:7297` in
+Rex. You can forward the private Unix socket instead for native use. Local
+users who can reach the TCP ports can use them unless the web listener requires
+a password. Only the socket owner can use the Unix socket.
 
-For direct remote web access, use a private password file and TLS:
+For direct web access, use a dedicated hostname, a valid certificate and a
+private password file:
 
 ```sh
 umask 077
@@ -233,27 +213,45 @@ rexweb -mode web -listen 0.0.0.0:8443 \
   -tls-cert /private/config/fullchain.pem -tls-key /private/config/key.pem
 ```
 
-Log in as `rexweb` with the password in the file. A successful HTTPS login sets a 12-hour browser cookie so page requests and terminal reconnects do not depend on the browser resending Basic credentials. Restarting rexweb invalidates existing cookies. Basic authentication still works for clients that do not use cookies.
+Log in as `rexweb` with the password in the file. HTTPS login sets a 12-hour
+cookie for page requests and terminal reconnects. A restart invalidates it.
+Clients can also use HTTP Basic authentication.
 
-Use a valid certificate and a dedicated hostname. Host and Origin checks use the exact `-public-url`. Certificate and password files are read at startup; restart after rotating them. `-allow-insecure-http` permits a remote HTTP listener only when explicitly selected. Use it behind a trusted TLS-terminating proxy, set `-public-url` to the external HTTPS origin, and preserve Host, Origin, Authorization, cookies and WebSocket upgrades. Forwarded identity headers are never trusted.
+Set `-public-url` to the external HTTPS origin, including the port if needed.
+rexweb checks Host and Origin against it. Restart after changing the certificate
+or password files. Use `-allow-insecure-http` only behind a trusted proxy that
+terminates TLS. Forward Host, Origin, Authorization, cookies and WebSocket upgrades.
+rexweb does not trust forwarded identity headers.
 
-Native Rex has no password authentication. Non-loopback native TCP requires `-allow-anonymous`, which grants every reachable client full service access. Bind it only on a trusted VPN with access controls; prefer SSH. `-tls-cert` and `-tls-key` enable TLS on both TCP listeners when supplied, but TLS alone does not authenticate native clients. Never expose anonymous native Rex to the public internet.
+**Never expose anonymous native Rex to the public internet.** Native Rex has no
+password authentication. Binding outside loopback requires `-allow-anonymous`,
+which gives every reachable client full access. Prefer SSH or use a trusted VPN
+with access controls. The TLS flags encrypt both listeners but do not authenticate
+native clients.
 
 ## Shell permissions
 
-The default `-isolation sandbox` restricts shells to the workspace and read-only system tools, with no network access. It requires unprivileged Linux user namespaces and refuses to start if isolation is unavailable. Some distributions, including recent Ubuntu, require a local policy allowing these namespaces.
+The default `-isolation sandbox` gives shells access to the workspace and
+read-only system tools, with no network access. rexweb refuses to start if
+unprivileged Linux user namespaces are unavailable. Recent Ubuntu releases may
+need a local policy allowing them.
 
-For terminals that need the server account's normal files, installed tools and network access, select this explicitly:
+Use host mode only if the terminals need the service account's files, tools
+and network access:
 
 ```sh
 rexweb -mode both -isolation host -workspace /srv/private/rexweb-work
 ```
 
-**Host mode grants full service-account permissions to every connected client and its programs.** Both modes use an explicit environment and workspace-local `.home` and `.tmp` directories. They do not inherit service secrets or your normal shell startup files. Root execution is refused. Sandbox panes share workspace files and are not mutually untrusted tenants. See [SECURITY.md](SECURITY.md) for the trust boundary and limitations.
+**Host mode gives every connected client the service account's permissions.**
+Both modes use a limited environment and workspace-local `.home` and `.tmp`.
+They do not inherit service secrets or your usual shell startup files. rexweb
+refuses to run as root. Sandbox panes share workspace files; they are not
+separate security boundaries. See [SECURITY.md](SECURITY.md).
 
 ## systemd
 
-Examples are in [deploy/](deploy/). For a dedicated system account:
+For a dedicated system service, use the unit in [deploy/](deploy/):
 
 ```sh
 sudo useradd --system --home-dir /var/lib/rexweb --shell /usr/sbin/nologin rexweb
@@ -264,21 +262,31 @@ sudo systemctl enable --now rexweb
 journalctl -u rexweb -f
 ```
 
-The unit creates private directories `/run/rexweb`, `/var/lib/rexweb` (the account home) and `/var/lib/rexweb-work` (the separate workspace). Do not start a system service as root. To access its private Unix socket, run the client as the service account (for example through `sudo -u rexweb`).
+The unit keeps the socket in `/run/rexweb`, the account home in `/var/lib/rexweb`
+and workspace files in `/var/lib/rexweb-work`. Run the Rex client as the service
+account to use its private socket. Use `systemctl edit rexweb` to change
+`ExecStart`. Stopping the unit also stops the shells.
 
-Use `systemctl edit rexweb` to replace ExecStart with your listener/isolation options. Stopping the unit terminates the whole control group. A user-unit example is included for a personal server; install the binary at `~/.local/bin/rexweb` and the unit as `~/.config/systemd/user/rexweb.service`, then `systemctl --user enable --now rexweb`. Its default workspace is the private `/var/tmp/rexweb-UID-work` directory outside your home. Enable lingering with `loginctl enable-linger` if it must remain running while logged out.
+For a personal server, install the binary at `~/.local/bin/rexweb` and
+`deploy/rexweb-user.service` as `~/.config/systemd/user/rexweb.service`. Run
+`systemctl --user enable --now rexweb`. Its workspace is `/var/tmp/rexweb-UID-work`.
+Use `loginctl enable-linger` to keep it running after logout.
 
 ## Verify and package
 
 ```sh
-make check                  # TypeScript, Go vet, unit tests
+make check                  # TypeScript, Go vet and unit tests
 make race                   # Go race detector
-make browser-smoke          # Chromium workspace/input/replay tests
-make input-browser          # Native desktop IME and tab/iframe viewer handoff
-make cross-browser          # Firefox/WebKit renderer and BiDi checks (install browsers first)
-make smoke                  # Linux isolation, PTYs, reconnects, native protocol, auth and modes
+make browser-smoke          # Chromium workspace, input and reconnect tests
+make input-browser          # Desktop text input and viewer handoff
+make cross-browser          # Firefox and WebKit rendering and BiDi tests
+make smoke                  # Linux isolation, terminals, Rex and web authentication
 REX_REFERENCE_BIN=/path/to/rex make smoke  # Also test the official CLI
-make release                # Static Linux ARM64/AMD64 archives, SHA256SUMS, extracted-native smoke
+make release                # Build and smoke-test Linux ARM64 and AMD64 archives
 ```
 
-`-version` prints build information; `-help` lists all flags. `-web-dir` optionally overrides embedded assets for frontend development. Releases contain the binary, systemd examples, documentation and third-party notices. See [RELEASING.md](RELEASING.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Project code uses the [MIT licence](LICENSE).
+Install Playwright's browsers before running the browser tests. Use `-version`
+for build information, `-help` for flags and `-web-dir` to supply a local web
+build. See [RELEASING.md](RELEASING.md) for the release checks and
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for bundled components. Project
+code uses the [MIT licence](LICENSE).
