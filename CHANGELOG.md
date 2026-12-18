@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1 — 2026-12-18
+
+- Fix dragging a pane onto another tab: the tab preview no longer disappears when the pointer moves from the tab bar into the workspace, so the pane lands where you drop it.
+- Show Rex's documented Mac shortcuts on the zoom button and in the command palette (`⇧⌘↵` for Zoom Pane, `⌥⇧⌘` + arrow for Move Pane).
+- Replace the README screenshot with a 720p walkthrough. `make demo-video` re-records it.
+
 ## 0.4.0 — 2026-12-18
 
 - Move panes to another tab or a new tab from the command palette. Drag pane headers to split edges, onto tabs, or between tabs. Directional pane swaps preserve the surrounding split sizes.

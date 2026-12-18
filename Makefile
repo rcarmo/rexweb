@@ -1,4 +1,4 @@
-.PHONY: install-dev typecheck build build-web build-go test check race smoke browser-smoke prefix-browser input-browser cross-browser vt-callbacks release clean
+.PHONY: install-dev typecheck build build-web build-go test check race smoke browser-smoke prefix-browser input-browser cross-browser vt-callbacks release demo-video clean
 .DEFAULT_GOAL := build
 
 VERSION ?= $(shell cat VERSION)
@@ -50,6 +50,9 @@ cross-browser: build-web
 release: build-web
 	sh scripts/release.sh "$(VERSION)"
 	bun tests/release-smoke.ts
+
+demo-video: build-go
+	sh scripts/demo-video.sh $(DEMO_SIZES)
 
 clean:
 	rm -rf bin dist web/dist

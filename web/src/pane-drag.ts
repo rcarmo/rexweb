@@ -130,7 +130,8 @@ export function installPaneDrag(workspace: HTMLElement, tabs: HTMLElement,
     clearHover(); mark();
     const rect = workspace.getBoundingClientRect();
     const px = (x - rect.left) / rect.width, py = (y - rect.top) / rect.height;
-    if (px < 0 || px >= 1 || py < 0 || py >= 1) { showPreview(); pick(); return; }
+    // Keep a hovered tab's preview while crossing the gap below the tab bar.
+    if (px < 0 || px >= 1 || py < 0 || py >= 1) { pick(); return; }
     const window = start.windows.find(item => item.window_id === (previewId ?? start.active));
     const slot = window && getSlots(window).find(({ rect: r }) => px >= r[0] && px < r[0] + r[2] && py >= r[1] && py < r[1] + r[3]);
     if (!slot || slot.id === block) { pick(); return; }

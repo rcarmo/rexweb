@@ -7,7 +7,9 @@ the foreground, either directly or under systemd.
 [Download for Linux ARM64 or AMD64](https://github.com/rcarmo/rexweb/releases/latest).
 The single Go binary includes the web client and its assets.
 
-![Three terminal panes showing build checks, a service log and layout commands](docs/three-pane-workspace.png)
+[![A 90-second walkthrough of zooming, swapping and moving panes between tabs while a shell keeps running](docs/rexweb-pane-layout-demo-720p.gif)](docs/rexweb-pane-layout-demo-720p.mp4)
+
+The animation is a preview of the [720p MP4 walkthrough](docs/rexweb-pane-layout-demo-720p.mp4).
 
 The client uses [webterm](https://github.com/rcarmo/webterm) and Ghostty WASM.
 rexweb is independent of Superlogical Rex and does not bundle its executable.
@@ -283,6 +285,7 @@ make cross-browser          # Firefox and WebKit rendering and BiDi tests
 make smoke                  # Linux isolation, terminals, Rex and web authentication
 REX_REFERENCE_BIN=/path/to/rex make smoke  # Also test the official CLI
 make release                # Build and smoke-test Linux ARM64 and AMD64 archives
+make demo-video             # Record the 720p walkthrough MP4 and GIF (needs ffmpeg)
 ```
 
 Install Playwright's browsers before running the browser tests. Use `-version`

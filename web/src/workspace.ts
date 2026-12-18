@@ -576,8 +576,10 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
   pane.element.classList.toggle("-zoom-hidden", zoomed !== undefined && zoomed !== id);
   const maximised = zoomed === id;
   const zoomLabel = maximised ? "Restore Pane" : "Zoom Pane";
-  if (pane.zoom.title !== zoomLabel) {
-    pane.zoom.title = zoomLabel;
+  if (pane.zoom.getAttribute("aria-label") !== zoomLabel) {
+    // Rex shows each pane-header button's shortcut on hover.
+    pane.zoom.title = `${zoomLabel} (⇧⌘↵)`;
+    pane.zoom.setAttribute("aria-keyshortcuts", "Shift+Meta+Enter");
     pane.zoom.setAttribute("aria-label", zoomLabel);
     pane.zoom.querySelector("use")!.setAttribute("href", maximised ? "#icon-restore" : "#icon-zoom");
   }
@@ -822,7 +824,8 @@ function swapDirection(direction: Direction) {
   void act("swap-blocks", { block, other_block: other, layout_revision: view.revision });
 }
 
-type Choice = { label: string; glyph: string; run: () => void; current?: boolean; hint?: string; danger?: boolean; disabled?: boolean };
+type Choice = { label: string; glyph: string; run: () => void; current?: boolean; hint?: string; keys?: string; danger?: boolean; disabled?: boolean };
+const arrows: Record<Direction, string> = { Left: "←", Right: "→", Up: "↑", Down: "↓" };
 
 function renderChooser() {
   const query = filter.value.trim().toLocaleLowerCase();
@@ -863,10 +866,11 @@ function renderChooser() {
         { label: "End session", glyph: "close", run: () => runCommand("destroy"), danger: true },
       ] : []),
       ...(activeWindow?.focused_block_id ? [
-        { label: "Zoom Pane", glyph: activeWindow.zoomed_block_id ? "restore" : "zoom", run: () => runCommand("zoom-block"), hint: activeWindow.zoomed_block_id ? "Restore" : "⇧⌘↵" },
+        { label: "Zoom Pane", glyph: activeWindow.zoomed_block_id ? "restore" : "zoom", run: () => runCommand("zoom-block"), hint: "⇧⌘↵", keys: "Shift+Meta+Enter" },
         { label: "Move Pane to Tab…", glyph: "terminal", run: () => runCommand("move-pane-to-tab"), disabled: (view?.windows.length ?? 0) < 2 },
         { label: "Move Pane to New Tab", glyph: "plus", run: () => runCommand("move-block-to-new-tab") },
         ...directions.map(direction => ({ label: `Move Pane ${direction}`, glyph: "terminal",
+          hint: `⌥⇧⌘${arrows[direction]}`, keys: `Alt+Shift+Meta+Arrow${direction}`,
           disabled: !activeWindow || !neighbour(activeWindow, activeWindow.focused_block_id, direction),
           run: () => swapDirection(direction),
         })),
@@ -889,8 +893,11 @@ function renderChooser() {
     if (choice.hint) {
       const hint = document.createElement("small");
       hint.textContent = choice.hint;
+      // Keep the accessible name to the command; expose the keys separately.
+      hint.setAttribute("aria-hidden", "true");
       button.append(hint);
     }
+    if (choice.keys) button.setAttribute("aria-keyshortcuts", choice.keys);
     button.addEventListener("click", choice.run);
     chooserItems.append(button);
   };

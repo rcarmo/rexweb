@@ -51,8 +51,11 @@ export async function checkPaneMoves(browser: Browser, origin: string) {
     await pane(b).locator(".pane-label").filter({ hasText: "MOVE-ALIVE" }).waitFor();
     stdin.length = 0;
 
+    assert.equal(await pane(b).getByRole("button", { name: "Zoom Pane", exact: true }).getAttribute("title"), "Zoom Pane (⇧⌘↵)");
     await palette();
     assert(await choice("Move Pane Right").isDisabled());
+    assert.equal(await choice("Move Pane Left").getAttribute("aria-keyshortcuts"), "Alt+Shift+Meta+ArrowLeft");
+    assert.equal(await choice("Move Pane Left").locator("small").textContent(), "⌥⇧⌘←");
     await choice("Move Pane Left").click();
     await left(b);
     await page.keyboard.press("Meta+Alt+Shift+ArrowRight");
@@ -98,6 +101,11 @@ export async function checkPaneMoves(browser: Browser, origin: string) {
     await move(tab(dest));
     await page.locator(".pane-drag-preview").waitFor();
     assert.equal((await view()).active_window_id, source, "hover changed the shared tab");
+    // Cross the gap between the tab bar and workspace slowly, as a user does.
+    const [tabX, tabY] = await point(tab(dest));
+    const top = (await page.locator("#workspace").boundingBox())!.y;
+    for (let y = tabY; y <= top + 40; y += 4) await page.mouse.move(tabX, y);
+    assert(await page.locator(".pane-drag-preview").isVisible(), "leaving the tab bar dropped the preview");
     await move(page.locator("#workspace"), .05, .5);
     await page.locator(".pane-drag-highlight").waitFor();
     await page.mouse.up();
