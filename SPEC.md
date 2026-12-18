@@ -16,6 +16,8 @@ Browser attachment sends `stream` metadata, retained binary bytes, `ready`, and 
 
 An explicit browser handoff uses a same-origin WebSocket upgrade with `takeover=1`. Only a successful upgrade may replace the current browser viewer; native viewers are never preempted. The server sends close code `4001` to the old browser, which waits for user action instead of retrying. The new viewer uses the normal replay path, and the previous attachment loses input and resize access without ending the PTY.
 
+Tiled pane zoom changes presentation, not the underlying split tree. A tab reports its zoomed pane as `zoomed_block_id` at API revision 12. The browser hides the other panes without unmounting their terminals. Browser layout actions may carry `layout_revision` to reject a stale intent without changing the layout. `move-block-to-new-tab` is a browser-only atomic promotion operation; it inserts before the `before` window ID or appends if omitted. It moves the existing leaf without starting another shell or altering the native `session.new_window` contract. Drag previews are browser-local. A direct tab move splits to the right of that tab’s focused pane; a pane drop splits at the nearest edge and uses half of its target. Directional swaps choose the pane with the greatest shared-edge overlap, breaking ties by layout order.
+
 ## Native Rex
 
 Both the Unix socket and native TCP use `rex.control.v1` at `/api/control`, with API revision 12, and ticketed `rex.data.terminal.v1` at `/api/data`. New streams receive a blank Ghostty snapshot followed by retained bytes and live output. Tickets are single-use, expire after 60 seconds and require a live originating control connection. Native data-stream resume is unsupported; reopen with a fresh ticket.
@@ -25,6 +27,7 @@ Supported control methods:
 - `server.version`, `server.status`, `server.whoami`, `hosts.list` (empty), `client.keymap`, `client.set_label` (no-op), `block_creator.list`.
 - `session.list`, `session.attach`, `session.detach`, `session.attach_all`, `session.bootstrap`, `session.view`, `session.create`, `session.destroy`, `session.set_label`.
 - `session.new_window`, `session.close_window`, `session.set_window_label`, `session.focus_window`, `session.focus_block`, `session.new_split`, `session.resize_pane`, `block.close`.
+- `session.move_block`, `session.swap_blocks`, `session.zoom_block` for tiled panes in one session, excluding detached and floating panes. `/api/help` publishes these three method schemas. Layout operations keep existing pane IDs and PTYs.
 - `session.own_block`, `session.disown_block`, `data.connect`, `client.key`, `block.event`, `block.method` and creator-qualified terminal methods.
 - `target.resolve` for sessions, windows and blocks, including exact IDs, labels, window positions, suffixes and ambiguity reporting.
 - `session.describe_block`, `session.list_blocks` with terminal metadata for CLI input commands.

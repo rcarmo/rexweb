@@ -32,3 +32,7 @@ In headless Chromium on Linux ARM64, an isolated loop ran the title update on a 
 ## Cross-browser handoff
 
 Compared with v0.3.2 on Linux ARM64, cached pane metadata still allocates nothing. A 32-pane workspace snapshot stayed at about 2,594 B and 11 allocations per poll. Reusing the parsed terminal query reduced rejected non-upgrade requests from 1,921 B and 19 allocations to 1,489 B and 15. These are medians of three 250 ms Go benchmark runs (`MetadataSummaryCached`, `BrowserWorkspaceSnapshot`, and `RejectedTerminalUpgrade`).
+
+## Tiled pane layout changes
+
+Against v0.3.3 on Linux ARM64, unchanged 32-pane workspace snapshots remained at about 2,594 B and 11 allocations per poll, and cached pane metadata remained at 0 B and 0 allocations (medians of three 250 ms Go runs). Browser zoom keeps all mounted panes and their viewers; the layout is repositioned only on a revision change. Pointer previews coalesce work to a single animation frame and cache pane geometry per visited tab. In Chromium, Firefox and WebKit, a MutationObserver recorded zero highlight attribute writes while the pointer moved within an unchanged drop target.

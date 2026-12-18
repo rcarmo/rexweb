@@ -57,6 +57,7 @@ type window struct {
 	layerID string
 	label   string
 	focused string
+	zoomed  string
 	root    *node
 }
 
@@ -151,19 +152,23 @@ func (s *session) addWindow(p *pane, name string) *window {
 }
 
 type action struct {
-	Op          string  `json:"op"`
-	Session     string  `json:"session"`
-	InstanceID  string  `json:"instance_id"`
-	Window      string  `json:"window"`
-	Block       string  `json:"block"`
-	Label       string  `json:"label"`
-	Direction   string  `json:"direction"`
-	Before      string  `json:"before"`
-	After       string  `json:"after"`
-	Ratio       float64 `json:"ratio"`
-	Side        string  `json:"side"`
-	Focus       *bool   `json:"focus"`
-	WindowLabel string  `json:"window_label"`
+	Op             string  `json:"op"`
+	Session        string  `json:"session"`
+	InstanceID     string  `json:"instance_id"`
+	LayoutRevision *uint64 `json:"layout_revision"`
+	Window         string  `json:"window"`
+	Block          string  `json:"block"`
+	Label          string  `json:"label"`
+	Direction      string  `json:"direction"`
+	Anchor         string  `json:"anchor_block"`
+	Other          string  `json:"other_block"`
+	Zoom           *bool   `json:"zoom"`
+	Before         string  `json:"before"`
+	After          string  `json:"after"`
+	Ratio          float64 `json:"ratio"`
+	Side           string  `json:"side"`
+	Focus          *bool   `json:"focus"`
+	WindowLabel    string  `json:"window_label"`
 }
 
 func (s *Store) mutate(a action) (fields, error) {
@@ -178,6 +183,9 @@ func (s *Store) mutateAndNotifyLocked(a action) (fields, error) {
 			return s.sessions[0].summary(), nil
 		}
 		a.Op = "create"
+	}
+	if a.Op == "move-block" || a.Op == "move-block-to-new-tab" || a.Op == "swap-blocks" || a.Op == "zoom-block" {
+		return s.changePaneLayoutLocked(a)
 	}
 	result, err := s.mutateLocked(a)
 	if err == nil {
@@ -262,7 +270,8 @@ func (s *Store) mutateLocked(a action) (fields, error) {
 		w := item.tabs[index]
 		switch a.Op {
 		case "focus-block":
-			w.focused, item.active = a.Block, w.id
+			w.focusPane(a.Block)
+			item.active = w.id
 		case "close-block":
 			log.Printf("workspace %s: close pane %s in session %s", s.hostID, a.Block, item.ID)
 			item.panes[a.Block].close()
@@ -288,7 +297,8 @@ func (s *Store) mutateLocked(a action) (fields, error) {
 			split := newID("split")
 			*leaf = &node{split: split, direction: a.Direction, ratio: ratio, before: before, after: after}
 			if a.Focus == nil || *a.Focus {
-				w.focused, item.active = p.id, w.id
+				w.focusPane(p.id)
+				item.active = w.id
 			}
 			result = fields{"block_ids": []string{p.id}, "anchor_id": a.Block, "split_ids": []string{split}}
 		}
@@ -339,6 +349,9 @@ func (s *session) findPane(id string) (int, **node) {
 }
 
 func findLeaf(root **node, id string) **node {
+	if *root == nil {
+		return nil
+	}
 	if (*root).block != "" {
 		if (*root).block == id {
 			return root
@@ -362,38 +375,51 @@ func (n *node) resize(a action) bool {
 	return n.before.resize(a) || n.after.resize(a)
 }
 
-func removeLeaf(n *node, id string) *node {
+// cutLeaf collapses only the parent split, preserving the IDs of all other
+// splits. Its caller has already checked that the block is present.
+func cutLeaf(n *node, id string) (root *node, split string) {
 	if n.block == id {
-		return nil
+		return nil, ""
 	}
 	if n.block != "" {
-		return n
+		return n, ""
 	}
-	n.before = removeLeaf(n.before, id)
+	n.before, split = cutLeaf(n.before, id)
 	if n.before == nil {
-		return n.after
+		return n.after, n.split
 	}
-	n.after = removeLeaf(n.after, id)
+	if split != "" {
+		return n, split
+	}
+	n.after, split = cutLeaf(n.after, id)
 	if n.after == nil {
-		return n.before
+		return n.before, n.split
 	}
-	return n
+	return n, split
+}
+
+func (w *window) focusPane(id string) {
+	if w.zoomed != id {
+		w.zoomed = ""
+	}
+	w.focused = id
+}
+
+func firstLeaf(n *node) string {
+	for n.before != nil {
+		n = n.before
+	}
+	return n.block
 }
 
 func (s *session) removePane(index int, id string) {
 	w := s.tabs[index]
-	w.root = removeLeaf(w.root, id)
-	if w.root != nil {
-		if w.focused == id {
-			first := w.root
-			for first.before != nil {
-				first = first.before
-			}
-			w.focused = first.block
-		}
-		return
+	w.root, _ = cutLeaf(w.root, id)
+	if w.root == nil {
+		s.removeWindow(index)
+	} else if w.focused == id {
+		w.focusPane(firstLeaf(w.root))
 	}
-	s.removeWindow(index)
 }
 
 func (s *session) removeWindow(index int) {
@@ -449,8 +475,12 @@ func (s *session) view(host string) fields {
 				block["owner"] = p.owner
 			}
 		}
-		tabs = append(tabs, fields{"window_id": w.id, "label": w.label, "focused_block_id": w.focused,
-			"layers": []fields{{"layer_id": w.layerID, "kind": "tiled", "bounds": rect{0, 0, 1, 1}, "layout": layout, "blocks": blocks}}})
+		tab := fields{"window_id": w.id, "label": w.label, "focused_block_id": w.focused,
+			"layers": []fields{{"layer_id": w.layerID, "kind": "tiled", "bounds": rect{0, 0, 1, 1}, "layout": layout, "blocks": blocks}}}
+		if w.zoomed != "" {
+			tab["zoomed_block_id"] = w.zoomed // Rex API revision 12
+		}
+		tabs = append(tabs, tab)
 	}
 	return fields{"session_id": s.ID, "label": s.Label, "revision": s.rev, "active_window_id": s.active, "windows": tabs}
 }

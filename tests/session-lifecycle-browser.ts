@@ -4,6 +4,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { connect, type Socket } from "node:net";
 import { join, resolve } from "node:path";
 import { chromium, webkit, type Browser, type BrowserType } from "../web/node_modules/playwright";
+import { checkPaneMoves } from "./pane-move-browser";
+import { checkPaneZoom } from "./pane-zoom-browser";
 import { checkSessionRecovery } from "./session-recovery-browser-checks";
 
 // A viewer which accepts bytes but never replies to a WebSocket keepalive.
@@ -67,6 +69,8 @@ export async function checkSessionLifecycle(engine: BrowserType = chromium, also
       return reply.json();
     };
     browser = await engine.launch();
+    await checkPaneZoom(browser, origin);
+    await checkPaneMoves(browser, origin);
     const page = await browser.newPage();
     if (alsoCheckSnapshots) await checkSessionRecovery(page, origin);
     const preReady = await create();

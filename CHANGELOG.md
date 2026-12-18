@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 — 2026-12-18
+
+- Move panes to another tab or a new tab from the command palette. Drag pane headers to split edges, onto tabs, or between tabs. Directional pane swaps preserve the surrounding split sizes.
+- Zoom a pane to fill its tab on desktop or mobile, then restore the original splits. Layout changes keep the same running shells and retained output.
+- Support the official Rex CLI’s `rex move`, `rex swap`, and `rex zoom` for tiled panes in the same session.
+- Add a browser favicon and mobile home-screen icons. Refresh the README workspace screenshot.
+
 ## 0.3.3 — 2026-12-15
 
 - Use **Take over here** to reconnect to a pane held by another browser. The shell keeps running and retained output is replayed. Automatic retries do not take over a pane, and browser handoff never displaces a native Rex viewer.

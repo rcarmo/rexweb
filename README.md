@@ -4,7 +4,7 @@ A single-binary Linux terminal service with an embedded browser client and a Rex
 
 Based on [rcarmo/webterm](https://github.com/rcarmo/webterm), with its webterm components and pinned Ghostty WASM renderer. Independent of Superlogical Rex. No proprietary Rex executable is bundled.
 
-![rexweb workspace with a full-height build pane on the left and service log and release file panes stacked on the right](docs/three-pane-workspace.png)
+![rexweb workspace with a full-height build pane on the left and service log and layout commands stacked on the right](docs/three-pane-workspace.png)
 
 ## Build and run
 
@@ -28,6 +28,29 @@ keyboard input. To move a stuck pane from another browser, profile, or device,
 open the same workspace and click **Take over here** on that pane. Only the
 browser connection moves; the shell keeps running. Ordinary reconnects do not
 steal the viewer, and browser takeover cannot disconnect a native Rex client.
+
+## Pane layout
+
+Open the command palette to **Move Pane to Tab…**, **Move Pane to New Tab**,
+or swap the focused pane with a neighbour using **Move Pane Left/Right/Up/Down**.
+On Mac, use **Shift–Option–Command–arrow** for directional swaps.
+
+Drag a pane header (or Command-drag the pane body on Mac) to a highlighted split
+edge, onto another tab, or between tabs to create a tab there. Hover over a
+destination tab to preview its layout without switching the shared active tab.
+Press Escape to cancel. A direct move to another tab places the pane to the
+right of that tab’s focused pane. On touch screens, the same moves are
+available from the command palette.
+
+Use **Zoom Pane** in a pane header or the command palette to fill the tab’s
+terminal area. **Restore Pane** returns to the previous split sizes. On Mac,
+use **Shift–Command–Return** to toggle. On a phone, tap the pane’s zoom control;
+it does not require browser full screen. Other panes keep running.
+
+With the official Rex CLI, use `rex move BLOCK_ID right ANCHOR_ID` to relocate
+a pane, `rex swap BLOCK_ID OTHER_ID` to exchange panes, and `rex zoom` to toggle
+zoom. Move and swap work on tiled panes in the same or different tabs within one
+session. They keep the existing shells and their retained output.
 
 ## Search and input
 

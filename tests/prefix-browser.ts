@@ -21,6 +21,24 @@ try{
  page.on('websocket',ws=>sockets.push(new URL(ws.url()).pathname));
  await page.goto(origin+'/terminal/');await page.locator('.webterm-terminal.-connected').waitFor();
  assert.equal(await page.locator('base').getAttribute('href'),'/terminal/');
+ const assets=await page.evaluate(async()=>{
+  const links=[...document.querySelectorAll<HTMLLinkElement>('link[rel="icon"], link[rel="apple-touch-icon"]')];
+  const manifestURL=document.querySelector<HTMLLinkElement>('link[rel="manifest"]')!.href;
+  const response=await fetch(manifestURL);
+  if(!response.ok)throw new Error(`Manifest HTTP ${response.status}`);
+  const manifest=await response.json();
+  const paths=await Promise.all([
+   ...links.map(link=>({url:link.href,sizes:link.sizes.value})),
+   ...manifest.icons.map((icon:{src:string;sizes:string})=>({url:new URL(icon.src,manifestURL).href,sizes:icon.sizes})),
+  ].map(async({url,sizes})=>{
+   const image=new Image();image.src=url;await image.decode();
+   if(sizes!=='any'&&sizes!==`${image.naturalWidth}x${image.naturalHeight}`)throw new Error(`Wrong icon size: ${url}`);
+   return new URL(url).pathname;
+  }));
+  return {paths,start:new URL(manifest.start_url,manifestURL).pathname,scope:new URL(manifest.scope,manifestURL).pathname};
+ });
+ assert.equal(assets.start,'/terminal/');assert.equal(assets.scope,'/terminal/');
+ assert.deepEqual([...new Set(assets.paths)].sort(),['apple-touch-icon.png','favicon.svg','icon-192.png','icon-512.png'].map(name=>'/terminal/static/'+name));
  // Hold a pre-mutation poll so its old layout arrives after the action.
  let releasePoll!:()=>void,pollCaptured!:()=>void;
  const release=new Promise<void>(resolve=>{releasePoll=resolve;});
@@ -47,7 +65,7 @@ try{
  assert(sockets.length>0&&sockets.every(path=>path==='/terminal/api/terminal'),'WebSocket escaped prefix');
  assert(!requests.some(path=>path.startsWith('/api/')||path.startsWith('/static/')),'resource escaped prefix');
  assert.deepEqual(errors,[]);
- console.log(JSON.stringify({result:'passed',checks:['sandboxed service','prefixed CSS/JS/WASM/API','prefixed mutations and WebSockets','root API unavailable'],browserErrors:errors.length}));
+ console.log(JSON.stringify({result:'passed',checks:['sandboxed service','prefixed CSS/JS/WASM/API','prefixed favicon and home-screen manifest','prefixed mutations and WebSockets','root API unavailable'],browserErrors:errors.length}));
 }finally{
  if(browser)await browser.close();if(child&&child.exitCode===null){child.kill();await once(child,'exit');}
  await rm(scratch,{recursive:true,force:true});

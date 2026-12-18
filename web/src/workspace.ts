@@ -1,3 +1,5 @@
+import { installPaneDrag } from "./pane-drag";
+import { directions, neighbour, type Direction } from "./pane-move";
 import { WebTerminal } from "./webterm/terminal";
 import { bindWorkspaceViewport } from "./viewport";
 import { previewSplit, type Layout, type Rect } from "./layout";
@@ -18,7 +20,7 @@ const actionDialog = document.querySelector<HTMLDialogElement>("#action-dialog")
 const actionName = document.querySelector<HTMLInputElement>("#action-name")!;
 const appearance = matchMedia("(prefers-color-scheme: dark)");
 
-const panes = new Map<string, { element: HTMLElement; bell: HTMLElement; terminal?: WebTerminal }>();
+const panes = new Map<string, { element: HTMLElement; bell: HTMLElement; zoom: HTMLButtonElement; terminal?: WebTerminal }>();
 const baseTitle = document.title;
 const bellIcon = "🔔";
 let titleSession = "";
@@ -57,7 +59,8 @@ let uncertainAction = false;
 let acting = false;
 let dragging = false;
 let sessionList: Session[] = [];
-let chooserMode: "sessions" | "commands" = "sessions";
+let chooserMode: "sessions" | "commands" | "move-pane" = "sessions";
+let movePicker: { block: string; session: string; window: string; revision: number } | undefined;
 let pendingAction: (() => void) | undefined;
 
 const searchBar = document.querySelector<HTMLElement>("#search-bar")!;
@@ -493,6 +496,7 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
   if (!pane) {
     const element = document.createElement("section");
     element.className = "pane";
+    element.dataset.block = id;
     const header = document.createElement("header");
     header.className = "pane-header";
     const title = document.createElement("div");
@@ -510,6 +514,11 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
     title.append(icon("terminal"), label, bell, badge);
     const actions = document.createElement("div");
     actions.className = "pane-actions";
+    const zoom = document.createElement("button");
+    zoom.className = "icon-button pane-zoom";
+    zoom.append(icon("zoom"));
+    zoom.addEventListener("click", () => runCommand("zoom-block", id));
+    actions.append(zoom);
     for (const [op, name, glyph] of [
       ["split-right", "Split right", "right"],
       ["split-down", "Split down", "down"],
@@ -531,13 +540,17 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
     viewport.append(terminal);
     element.append(header, viewport);
     workspace.append(element);
-    pane = { element, bell };
+    pane = { element, bell, zoom };
     panes.set(id, pane);
     element.addEventListener("click", () => acknowledgeBell(id), true);
-    element.addEventListener("pointerdown", (event) => {
+    const focusPane = (event: PointerEvent | MouseEvent) => {
       if ((event.target as Element).closest("button")) return;
-      if (event.pointerType === "mouse") panes.get(id)?.terminal?.focus(true);
+      if (!(event instanceof PointerEvent) || event.pointerType !== "touch") panes.get(id)?.terminal?.focus(true);
       if (activeWindow?.focused_block_id !== id) void act("focus-block", { block: id });
+    };
+    header.addEventListener("click", focusPane);
+    element.addEventListener("pointerdown", event => {
+      if (!(event.target as Element).closest(".pane-header")) focusPane(event);
     });
     const url = new URL("api/terminal", document.baseURI);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
@@ -559,7 +572,16 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
   const active = activeWindow?.focused_block_id === id;
   pane.element.classList.toggle("active", active);
   pane.terminal?.setCursorBlink(active);
-  place(pane.element, rect);
+  const zoomed = activeWindow?.zoomed_block_id;
+  pane.element.classList.toggle("-zoom-hidden", zoomed !== undefined && zoomed !== id);
+  const maximised = zoomed === id;
+  const zoomLabel = maximised ? "Restore Pane" : "Zoom Pane";
+  if (pane.zoom.title !== zoomLabel) {
+    pane.zoom.title = zoomLabel;
+    pane.zoom.setAttribute("aria-label", zoomLabel);
+    pane.zoom.querySelector("use")!.setAttribute("href", maximised ? "#icon-restore" : "#icon-zoom");
+  }
+  place(pane.element, maximised ? [0, 0, 1, 1] : rect);
 }
 
 function firstBlock(node: Layout): string | null {
@@ -599,6 +621,7 @@ function renderLayout(node: Layout, blocks: Map<string, Block>, keep: Set<string
   const { before, after, direction, ratio, split_id } = node.split;
   renderLayout(before, blocks, keep);
   renderLayout(after, blocks, keep);
+  if (activeWindow?.zoomed_block_id) return;
 
   const horizontal = direction === "horizontal";
   const [x, y, width, height] = node.rect;
@@ -687,11 +710,14 @@ function renderLayout(node: Layout, blocks: Map<string, Block>, keep: Set<string
 }
 
 function render() {
+  paneDrag.cancel();
+  if (chooser.open && chooserMode === "move-pane") renderChooser();
   const previousBlock = activeWindow?.focused_block_id;
   activeWindow = view?.windows?.find((entry) => entry.window_id === view?.active_window_id);
   windows.replaceChildren(...(view?.windows ?? []).map((entry) => {
     const button = document.createElement("button");
     button.className = "window-tab";
+    button.dataset.window = entry.window_id;
     const label = document.createElement("span");
     label.textContent = entry.label || "Terminal";
     button.title = label.textContent;
@@ -774,12 +800,29 @@ function runCommand(op: string, block = activeWindow?.focused_block_id, initialN
     else actionDialog.querySelector<HTMLButtonElement>("[data-dismiss]")!.focus();
     return;
   }
-  if (op === "split-right" || op === "split-down") {
+  if (op === "move-pane-to-tab" && block && view && activeWindow && view.windows.length > 1) {
+    movePicker = { block, session: sessionId, window: activeWindow.window_id, revision: view.revision };
+    openChooser("move-pane");
+  } else if (op === "move-block-to-new-tab" && block) {
+    void act(op, { block, layout_revision: view?.revision });
+  } else if (op === "zoom-block" && block) {
+    void act(op, { block, layout_revision: view?.revision });
+  } else if (op === "split-right" || op === "split-down") {
     void act("split", { block, direction: op === "split-right" ? "horizontal" : "vertical" });
   } else void act(op);
 }
 
-type Choice = { label: string; glyph: string; run: () => void; current?: boolean; hint?: string; danger?: boolean };
+function swapDirection(direction: Direction) {
+  const window = activeWindow;
+  if (!view || !window) return;
+  const block = window.focused_block_id;
+  const other = neighbour(window, block, direction);
+  if (!other) return;
+  chooser.close();
+  void act("swap-blocks", { block, other_block: other, layout_revision: view.revision });
+}
+
+type Choice = { label: string; glyph: string; run: () => void; current?: boolean; hint?: string; danger?: boolean; disabled?: boolean };
 
 function renderChooser() {
   const query = filter.value.trim().toLocaleLowerCase();
@@ -791,6 +834,16 @@ function renderChooser() {
       hint: session.session_id === sessionId ? "Current" : undefined,
       run: () => { chooser.close(); selectSession(session.session_id); void refresh(); },
     }));
+  } else if (chooserMode === "move-pane") {
+    const source = movePicker;
+    choices = source && source.session === sessionId ? (view?.windows ?? []).filter(window => window.window_id !== source.window).map(window => ({
+      label: window.label, glyph: "terminal", disabled: !workspaceReady || source.revision !== view?.revision,
+      run: () => {
+        chooser.close();
+        void act("move-block", { session: source.session, block: source.block, anchor_block: window.focused_block_id,
+          direction: "horizontal", side: "after", layout_revision: source.revision });
+      },
+    })) : [];
   } else {
     choices = [
       { label: "Change session", glyph: "session", run: () => openChooser("sessions"), hint: "⌘K / Ctrl+K" },
@@ -810,6 +863,13 @@ function renderChooser() {
         { label: "End session", glyph: "close", run: () => runCommand("destroy"), danger: true },
       ] : []),
       ...(activeWindow?.focused_block_id ? [
+        { label: "Zoom Pane", glyph: activeWindow.zoomed_block_id ? "restore" : "zoom", run: () => runCommand("zoom-block"), hint: activeWindow.zoomed_block_id ? "Restore" : "⇧⌘↵" },
+        { label: "Move Pane to Tab…", glyph: "terminal", run: () => runCommand("move-pane-to-tab"), disabled: (view?.windows.length ?? 0) < 2 },
+        { label: "Move Pane to New Tab", glyph: "plus", run: () => runCommand("move-block-to-new-tab") },
+        ...directions.map(direction => ({ label: `Move Pane ${direction}`, glyph: "terminal",
+          disabled: !activeWindow || !neighbour(activeWindow, activeWindow.focused_block_id, direction),
+          run: () => swapDirection(direction),
+        })),
         { label: "Split right", glyph: "right", run: () => runCommand("split-right") },
         { label: "Split down", glyph: "down", run: () => runCommand("split-down") },
         { label: "Close pane", glyph: "close", run: () => runCommand("close-block"), danger: true },
@@ -820,6 +880,7 @@ function renderChooser() {
   const appendChoice = (choice: Choice) => {
     const button = document.createElement("button");
     button.className = "chooser-item";
+    button.disabled = choice.disabled === true;
     if (choice.danger) button.classList.add("danger");
     if (choice.current) button.setAttribute("aria-current", "true");
     const label = document.createElement("span");
@@ -847,7 +908,7 @@ function renderChooser() {
   } else if (!choices.length) {
     const empty = document.createElement("p");
     empty.className = "chooser-empty";
-    empty.textContent = "No matching commands";
+    empty.textContent = chooserMode === "move-pane" ? "No matching tabs" : "No matching commands";
     chooserItems.append(empty);
   }
 }
@@ -855,10 +916,10 @@ function renderChooser() {
 function openChooser(mode: typeof chooserMode) {
   if (actionDialog.open) return;
   chooserMode = mode;
-  document.querySelector("#chooser-title")!.textContent = mode === "sessions" ? "Sessions" : "Commands";
-  document.querySelector("#chooser-hint")!.textContent = mode === "sessions" ? "Select a session to resume it" : "↑ ↓ to navigate · enter to run";
-  filter.placeholder = mode === "sessions" ? "Filter or create…" : "Type a command…";
-  filter.setAttribute("aria-label", mode === "sessions" ? "Filter sessions" : "Filter commands");
+  document.querySelector("#chooser-title")!.textContent = mode === "sessions" ? "Sessions" : mode === "move-pane" ? "Move Pane to Tab…" : "Commands";
+  document.querySelector("#chooser-hint")!.textContent = mode === "sessions" ? "Select a session to resume it" : mode === "move-pane" ? "Select the destination tab" : "↑ ↓ to navigate · enter to run";
+  filter.placeholder = mode === "sessions" ? "Filter or create…" : mode === "move-pane" ? "Filter tabs…" : "Type a command…";
+  filter.setAttribute("aria-label", mode === "sessions" ? "Filter sessions" : mode === "move-pane" ? "Filter tabs" : "Filter commands");
   filter.value = "";
   renderChooser();
   if (!chooser.open) chooser.showModal();
@@ -867,7 +928,7 @@ function openChooser(mode: typeof chooserMode) {
 
 filter.addEventListener("input", renderChooser);
 chooser.addEventListener("keydown", (event) => {
-  const buttons = [...chooserItems.querySelectorAll<HTMLButtonElement>("button")];
+  const buttons = [...chooserItems.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault();
     if (!buttons.length) return;
@@ -901,6 +962,23 @@ document.querySelectorAll<HTMLButtonElement>("[data-op]").forEach((button) => {
 });
 document.addEventListener("keydown", (event) => {
   if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Enter" && event.metaKey && event.shiftKey && !event.altKey && !event.ctrlKey &&
+      workspaceReady && activeWindow?.focused_block_id && !chooser.open && !actionDialog.open && searchBar.hidden) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) runCommand("zoom-block");
+    return;
+  }
+  if (event.metaKey && event.altKey && event.shiftKey && !event.ctrlKey && event.key.startsWith("Arrow") &&
+      workspaceReady && !chooser.open && !actionDialog.open && searchBar.hidden) {
+    const direction = directions.find(item => event.key === "Arrow" + item);
+    if (direction) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) swapDirection(direction);
+      return;
+    }
+  }
   if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
   const key = event.key.toLowerCase();
   if(key==='f'&&!event.shiftKey&&!chooser.open&&!actionDialog.open){event.preventDefault();event.stopPropagation();openSearch();return;}
@@ -912,6 +990,14 @@ document.addEventListener("keydown", (event) => {
 }, true);
 appearance.addEventListener("change", () => {
   for (const pane of panes.values()) pane.terminal?.setTheme(terminalTheme());
+});
+
+const paneDrag = installPaneDrag(workspace, windows, () => !workspaceReady || dragging || acting || !view || !activeWindow ? undefined : {
+  session: sessionId, revision: view.revision, active: activeWindow.window_id, windows: view.windows, titles: view.terminal_metadata,
+}, start => workspaceReady && !acting && !dragging && start.session === sessionId && start.revision === view?.revision,
+(start, block, target) => {
+  const { op, ...fields } = target;
+  void act(op, { ...fields, block, session: start.session, layout_revision: start.revision });
 });
 
 render();

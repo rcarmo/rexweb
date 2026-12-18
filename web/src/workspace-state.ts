@@ -6,6 +6,7 @@ export interface WorkspaceWindow {
   window_id: string;
   label: string;
   focused_block_id: string;
+  zoomed_block_id?: string;
   layers: { kind: "tiled"; layout: Layout; blocks: Block[] }[];
 }
 export interface TerminalMetadata {
@@ -68,7 +69,9 @@ function validView(view: unknown, sessions: Set<string>): boolean {
       blocks.add(block.block_id as string);
       panes.add(block.block_id as string);
     }
-    if (!blocks.has(window.focused_block_id as string) || !layout(layer.layout, blocks) || blocks.size) return false;
+    if (!blocks.has(window.focused_block_id as string) ||
+      (window.zoomed_block_id !== undefined && window.zoomed_block_id !== window.focused_block_id) ||
+      !layout(layer.layout, blocks) || blocks.size) return false;
   }
   if (windows.size ? !windows.has(view.active_window_id) : view.active_window_id !== "") return false;
   if (Object.keys(view.terminal_metadata).length !== panes.size) return false;

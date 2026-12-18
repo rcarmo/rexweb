@@ -50,6 +50,7 @@ func (s *Store) RexHandler() http.Handler {
 		tickets: make(map[[16]byte]rexTicket), controls: make(chan struct{}, 32), dataStreams: make(chan struct{}, 96),
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/help", serveRexPaneHelp)
 	mux.HandleFunc("GET /api/control", server.control)
 	mux.HandleFunc("GET /api/data", server.data)
 	return mux
@@ -333,6 +334,17 @@ type rexDataSource struct {
 }
 
 func (s *rexServer) call(c *rexClient, method string, payload json.RawMessage) (fields, error) {
+	switch method {
+	case "session.move_block", "session.swap_blocks", "session.zoom_block":
+		a, err := parseRexPaneAction(method, payload)
+		if err != nil {
+			return nil, err
+		}
+		if !c.all && !c.attached[a.Session] {
+			return nil, &rexError{"conflict", "attach to the session first", 409}
+		}
+		return s.store.mutate(a)
+	}
 	var a rexArgs
 	if len(payload) != 0 && json.Unmarshal(payload, &a) != nil {
 		return nil, invalid("arguments")

@@ -94,8 +94,10 @@ button:disabled:hover { background: transparent; }
 .pane-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .pane-title .icon { width: 16px; height: 16px; }
 .pane-bell { flex-shrink: 0; font-size: 13px; }
+.pane.-zoom-hidden { visibility: hidden; pointer-events: none; }
 .pane-actions { display: flex; gap: 1px; }
 .pane-actions .icon-button { width: 25px; height: 25px; padding: 4px; opacity: .55; }
+@media (pointer: coarse) { .pane-actions .pane-zoom { width: 34px; height: 34px; } }
 .pane:hover .pane-actions .icon-button, .pane:focus-within .pane-actions .icon-button { opacity: 1; }
 .pane:has(.-disconnected) .pane-label::after { content: " · reconnecting"; color: var(--muted); font-weight: 400; }
 .pane:has(.-disconnected.-viewer-busy) .pane-label::after { content: " · waiting for viewer"; }
@@ -170,3 +172,13 @@ button.primary.danger { background: var(--danger); color: var(--raised); }
 .search-options { width: 100%; display: flex; gap: 10px; font-size: 11px; color: var(--muted); }
 .search-options label { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
 .search-options input { margin: 0; }
+
+.pane-header { cursor: grab; touch-action: none; }
+.pane-dragging, .pane-dragging * { cursor: grabbing !important; user-select: none; }
+.pane-drag-preview, .pane-drag-highlight { position: absolute; z-index: 6; pointer-events: none; }
+.pane-drag-preview { inset: 0; background: var(--surface); }
+.pane-drag-slot { position: absolute; padding: 14px; border: 1px solid var(--line); border-radius: 11px; color: var(--muted); }
+.pane-drag-highlight { border: 2px solid var(--accent); background: var(--accent-soft); border-radius: 11px; }
+.window-tab[data-pane-drop="into"] { box-shadow: inset 0 0 0 2px var(--accent); }
+.window-tab[data-pane-drop="before"] { box-shadow: inset 4px 0 var(--accent); }
+.window-tab[data-pane-drop="after"] { box-shadow: inset -4px 0 var(--accent); }
