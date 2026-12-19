@@ -112,7 +112,9 @@ upload. See [SPEC.md](SPEC.md#web-imagefile-uploads) for the upload rules.
 
 Panes show titles, working directories and progress when programs report them.
 Rex `title`, `pwd` and `program_status` read the same data. The browser tab
-title shows the session and focused pane, with a bell for unread alerts.
+title shows the session and focused pane, with a bell for unread alerts. The
+server answers terminal colour queries from the browser palette, so coding agents
+keep distinct message and tool-output backgrounds.
 
 Use **Previous prompt** and **Next prompt** in the palette to jump between
 recorded prompts. The default sh, bash and zsh setups add OSC 133 prompt marks.

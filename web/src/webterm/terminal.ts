@@ -563,6 +563,7 @@ class WebTerminal {
   private viewerMoved = false;
   private takingOver = false;
   private ready = false;
+  private browserTheme?: ITheme;
   private exited = false;
 
   private constructor(
@@ -573,6 +574,7 @@ class WebTerminal {
     fontFamily: string,
     fontSize: number,
     private readonly autofocus: boolean,
+    theme?: ITheme,
   ) {
     this.element = container;
     this.wsUrl = wsUrl;
@@ -580,6 +582,7 @@ class WebTerminal {
     this.fitAddon = fitAddon;
     this.fontFamily = fontFamily;
     this.fontSize = fontSize;
+    this.browserTheme = theme;
   }
 
   /** Register an event listener that will be removed on dispose */
@@ -641,6 +644,7 @@ class WebTerminal {
       fontFamily,
       fontSize,
       config.autofocus ?? true,
+      themeToUse,
     );
     instance.uploadHandler=config.uploadFile;
     instance.initialize();
@@ -1229,6 +1233,7 @@ class WebTerminal {
           this.element.classList.remove("-disconnected", "-paused");
           this.resumeButton?.remove(); this.resumeButton = undefined;
           if (!document.hidden) this.startHeartbeatWatchdog();
+          this.sendTheme();
           this.sendSize();
           if (!document.hidden) this.terminal.refresh();
           if (this.autofocus) this.focus();
@@ -1566,8 +1571,19 @@ class WebTerminal {
   setTheme(theme: ITheme): void {
     // Use the Terminal's options proxy so handleOptionChange fires,
     // which updates the renderer theme AND triggers a re-render.
-    (this.terminal as unknown as { options: { theme: ITheme } }).options.theme =
-      theme;
+    (this.terminal as unknown as { options: { theme: ITheme } }).options.theme = theme;
+    this.browserTheme = theme;
+    this.sendTheme();
+  }
+
+  private sendTheme(): void {
+    const theme = this.browserTheme;
+    if (!theme || !this.ready) return;
+    const palette = [theme.black, theme.red, theme.green, theme.yellow, theme.blue, theme.magenta,
+      theme.cyan, theme.white, theme.brightBlack, theme.brightRed, theme.brightGreen,
+      theme.brightYellow, theme.brightBlue, theme.brightMagenta, theme.brightCyan, theme.brightWhite];
+    if (!theme.foreground || !theme.background || palette.some(color => !color)) return;
+    this.send(["theme", { foreground: theme.foreground, background: theme.background, palette }]);
   }
 
   /** Get a named theme from the built-in themes */

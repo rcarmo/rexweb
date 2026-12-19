@@ -404,6 +404,19 @@ func (p *pane) write(input string) error {
 	return p.writeLocked(input)
 }
 
+func (p *pane) setBrowserColors(owner chan struct{}, colors vt.TerminalColors) error {
+	p.inputMu.Lock()
+	defer p.inputMu.Unlock()
+	p.mu.Lock()
+	active := owner != nil && p.browser == owner
+	state := p.state
+	p.mu.Unlock()
+	if !active || state == nil {
+		return errPaneAttached
+	}
+	return state.SetColors(colors)
+}
+
 func (p *pane) writeBrowser(owner chan struct{}, input string) error {
 	p.inputMu.Lock()
 	defer p.inputMu.Unlock()

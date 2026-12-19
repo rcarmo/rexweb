@@ -381,6 +381,11 @@ func (p *pane) readInput(ws *websocket.Conn, owner chan struct{}, pongs chan<- j
 			if string(message[1]) != "null" {
 				return
 			}
+		case "theme":
+			var theme vt.TerminalColors
+			if json.Unmarshal(message[1], &theme) != nil || p.setBrowserColors(owner, theme) != nil {
+				return
+			}
 		case "ping":
 			select {
 			case pongs <- message[1]:

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2 — 2026-12-19
+
+- Synchronise the browser terminal palette with rexweb's server-side VT state. Pi and other agent TUIs now receive OSC 10/11/4 colour replies, preserving their distinct message and tool-output backgrounds after launch, theme changes and reconnect.
+
 ## 0.4.1 — 2026-12-18
 
 - Fix dragging a pane onto another tab: the tab preview no longer disappears when the pointer moves from the tab bar into the workspace, so the pane lands where you drop it.

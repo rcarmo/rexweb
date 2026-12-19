@@ -249,6 +249,9 @@ func (e *Engine) NewTerminal(ctx context.Context, cols, rows uint32) (_ *State, 
 	if err = s.result(ctx, "ghostty_sys_set", key, png[0]); err != nil {
 		return nil, err
 	}
+	if err = s.SetColors(DefaultTerminalColors()); err != nil {
+		return nil, err
+	}
 
 	return s, nil
 }
@@ -692,4 +695,142 @@ func (s *State) Close() {
 	}
 	s.closed = true
 	s.runtime.Close(context.Background())
+}
+
+// TerminalColors matches the active browser terminal's palette. rexweb uses it
+// only to answer PTY terminal-colour queries; rendered colours remain client-side.
+type TerminalColors struct {
+	Foreground string   `json:"foreground"`
+	Background string   `json:"background"`
+	Palette    []string `json:"palette"`
+}
+
+func DefaultTerminalColors() TerminalColors {
+	return TerminalColors{
+		Foreground: "#e2e2e7",
+		Background: "#28282c",
+		Palette:    []string{"#2e3436", "#cc0000", "#4e9a06", "#c4a000", "#3465a4", "#75507b", "#06989a", "#d3d7cf", "#555753", "#ef2929", "#8ae234", "#fce94f", "#729fcf", "#ad7fa8", "#34e2e2", "#eeeeec"},
+	}
+}
+
+func (s *State) SetColors(colors TerminalColors) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errors.New("VT terminal closed")
+	}
+	if len(colors.Palette) != 16 {
+		return errors.New("terminal palette must contain 16 colours")
+	}
+	var parsed [18][3]byte
+	var err error
+	parsed[0], err = rgb(colors.Foreground)
+	if err != nil {
+		return err
+	}
+	parsed[1], err = rgb(colors.Background)
+	if err != nil {
+		return err
+	}
+	for index, value := range colors.Palette {
+		parsed[index+2], err = rgb(value)
+		if err != nil {
+			return err
+		}
+	}
+	typeInfo, ok := s.abi.Types["GhosttyColorRgb"]
+	if !ok || typeInfo.Size == 0 {
+		return errors.New("invalid Ghostty colour ABI")
+	}
+	rField, err := s.abi.field("GhosttyColorRgb", "r")
+	if err != nil {
+		return err
+	}
+	gField, err := s.abi.field("GhosttyColorRgb", "g")
+	if err != nil {
+		return err
+	}
+	bField, err := s.abi.field("GhosttyColorRgb", "b")
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	setRGB := func(option string, colour [3]byte) error {
+		key, err := s.abi.value("GhosttyTerminalOption", option)
+		if err != nil {
+			return err
+		}
+		ptr, err := s.alloc(ctx, typeInfo.Size)
+		if err != nil {
+			return err
+		}
+		defer s.free(ctx, ptr, typeInfo.Size)
+		memory, ok := s.module.Memory().Read(ptr, typeInfo.Size)
+		if !ok {
+			return errors.New("colour option memory out of bounds")
+		}
+		clear(memory)
+		memory[rField.Offset], memory[gField.Offset], memory[bField.Offset] = colour[0], colour[1], colour[2]
+		return s.result(ctx, "ghostty_terminal_set", uint64(s.terminal), key, uint64(ptr))
+	}
+	if err := setRGB("COLOR_FOREGROUND", parsed[0]); err != nil {
+		return err
+	}
+	if err := setRGB("COLOR_BACKGROUND", parsed[1]); err != nil {
+		return err
+	}
+
+	size := uint32(256) * typeInfo.Size
+	ptr, err := s.alloc(ctx, size)
+	if err != nil {
+		return err
+	}
+	defer s.free(ctx, ptr, size)
+	get, err := s.abi.value("GhosttyTerminalData", "COLOR_PALETTE_DEFAULT")
+	if err != nil {
+		return err
+	}
+	if err = s.result(ctx, "ghostty_terminal_get", uint64(s.terminal), get, uint64(ptr)); err != nil {
+		return err
+	}
+	memory, ok := s.module.Memory().Read(ptr, size)
+	if !ok {
+		return errors.New("palette memory out of bounds")
+	}
+	for index, colour := range parsed[2:] {
+		offset := uint32(index) * typeInfo.Size
+		memory[offset+rField.Offset], memory[offset+gField.Offset], memory[offset+bField.Offset] = colour[0], colour[1], colour[2]
+	}
+	key, err := s.abi.value("GhosttyTerminalOption", "COLOR_PALETTE")
+	if err != nil {
+		return err
+	}
+	return s.result(ctx, "ghostty_terminal_set", uint64(s.terminal), key, uint64(ptr))
+}
+
+func rgb(value string) ([3]byte, error) {
+	var result [3]byte
+	if len(value) != 7 || value[0] != '#' {
+		return result, fmt.Errorf("invalid terminal colour %q", value)
+	}
+	for i := range 3 {
+		var b byte
+		for _, digit := range []byte(value[1+i*2 : 3+i*2]) {
+			b <<= 4
+			switch {
+			case digit >= '0' && digit <= '9':
+				b += digit - '0'
+			case digit >= 'a' && digit <= 'f':
+				b += digit - 'a' + 10
+			case digit >= 'A' && digit <= 'F':
+				b += digit - 'A' + 10
+			default:
+				return result, fmt.Errorf("invalid terminal colour %q", value)
+			}
+		}
+		result[i] = b
+	}
+	return result, nil
 }

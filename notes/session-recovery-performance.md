@@ -36,3 +36,7 @@ Compared with v0.3.2 on Linux ARM64, cached pane metadata still allocates nothin
 ## Tiled pane layout changes
 
 Against v0.3.3 on Linux ARM64, unchanged 32-pane workspace snapshots remained at about 2,594 B and 11 allocations per poll, and cached pane metadata remained at 0 B and 0 allocations (medians of three 250 ms Go runs). Browser zoom keeps all mounted panes and their viewers; the layout is repositioned only on a revision change. Pointer previews coalesce work to a single animation frame and cache pane geometry per visited tab. In Chromium, Firefox and WebKit, a MutationObserver recorded zero highlight attribute writes while the pointer moved within an unchanged drop target.
+
+## Terminal colour replies
+
+The browser syncs its full foreground, background and 16-colour palette once per terminal stream, and again only when the colour scheme changes. On Linux ARM64, this rare operation measured about 5.1–6.5 µs, 608 B and 24 allocations (three 500 ms runs). It does not add work to steady-state poll or output feeds. The server answers OSC 10, 11 and 4 colour queries from the same palette used by the browser, so Pi-style true-colour message panels retain distinct backgrounds. Default pane state is configured at creation so an agent that starts before the browser attaches can still query a usable dark palette.

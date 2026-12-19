@@ -52,7 +52,7 @@ Mobile input remains a single shared textarea/keybar. Its anchor follows the foc
 
 The server embeds the same Ghostty WASM as the browser bundle and executes it through wazero, without CGO or an external runtime. Each pane has an independent module with a 64 MiB memory cap and bounded calls; output is fed before publication. Native `format`/`blob_read` and the browser capture endpoint read this state without requiring a viewer. Browser command-palette exports support text, HTML and VT. Captures cover the active screen and its retained history (2000 lines/16 MiB, page-granular pruning), with a 4 MiB export cap. Native chunks obey encoded JSON limits; at most 4 MiB of temporary blobs is retained per pane. HTML export is sanitised and supplied with an offline CSP.
 
-The server is authoritative for terminal query replies. The embedded browser sets emitTerminalResponses=false so replay and live parser activity cannot generate duplicate replies. Capture does not imply service-restart session persistence or a stable native snapshot wire format.
+The browser sends its active foreground, background and 16-colour palette once when the stream becomes ready and again when the colour scheme changes. The server applies those values to the pane's VT state without writing terminal input. OSC 10, 11 and 4 queries then report the same colours as the renderer, including after reconnect. The server is authoritative for replies, and the embedded browser sets emitTerminalResponses=false to prevent duplicate replies. Capture does not imply service-restart session persistence or a stable native snapshot wire format.
 
 ## Program and prompt effects
 

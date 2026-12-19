@@ -5,6 +5,7 @@ import { connect, type Socket } from "node:net";
 import { join, resolve } from "node:path";
 import { chromium, webkit, type Browser, type BrowserType } from "../web/node_modules/playwright";
 import { checkPaneMoves } from "./pane-move-browser";
+import { checkTerminalColors } from "./terminal-colors-browser";
 import { checkPaneZoom } from "./pane-zoom-browser";
 import { checkSessionRecovery } from "./session-recovery-browser-checks";
 
@@ -72,6 +73,7 @@ export async function checkSessionLifecycle(engine: BrowserType = chromium, also
     await checkPaneZoom(browser, origin);
     await checkPaneMoves(browser, origin);
     const page = await browser.newPage();
+    await checkTerminalColors(page, origin);
     if (alsoCheckSnapshots) await checkSessionRecovery(page, origin);
     const preReady = await create();
     await page.addInitScript(target => {

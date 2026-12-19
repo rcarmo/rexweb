@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"testing"
 )
 
@@ -65,5 +66,30 @@ func TestFeedReturnsNilWithoutReplies(t *testing.T) {
 	}
 	if replies != nil {
 		t.Fatalf("expected nil replies, got %q", replies)
+	}
+}
+
+func BenchmarkTerminalColours(b *testing.B) {
+	wasm, err := os.ReadFile("../../web/dist/static/js/ghostty-vt.wasm")
+	if err != nil {
+		b.Fatal(err)
+	}
+	engine, err := NewEngine(context.Background(), wasm)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer engine.Close()
+	state, err := engine.NewTerminal(context.Background(), 80, 24)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer state.Close()
+	colours := DefaultTerminalColors()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if err := state.SetColors(colours); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

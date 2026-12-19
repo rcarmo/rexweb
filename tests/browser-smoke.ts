@@ -1,5 +1,6 @@
 import { checkUploads } from "./upload-browser-checks";
 import { checkWebAuth } from "./web-auth-browser";
+import { checkTerminalColors } from "./terminal-colors-browser";
 import { checkViewport } from "./viewport-browser-checks";
 import { checkReplay } from "./replay-browser-checks";
 import { checkAlternateScreen } from "./alternate-screen-browser-checks";
@@ -334,6 +335,7 @@ try {
  await checkReplay(page,`http://${address}`);
  await checkAlternateScreen(page,`http://${address}`);
  await checkSessionRecovery(page,`http://${address}`);
+ await checkTerminalColors(page,`http://${address}`);
  await checkRenderer(page);
  await checkGPU(page);
  await checkBidi(page);
