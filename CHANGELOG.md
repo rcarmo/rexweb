@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.2 — 2026-12-21
+
+- Copy the final Shift or Alt terminal selection during the trusted mouse-release event, so the complete selection reaches the system clipboard when selection callbacks run after the final drag move.
+
 ## 0.5.1 — 2026-12-21
 
 - Generate embedded web assets before Go linting so `make check` passes from a clean checkout and release verification does not depend on local build output.

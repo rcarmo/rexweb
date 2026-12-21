@@ -504,9 +504,21 @@ class WebTerminal {
           }),
         );
       }) as EventListener);
-      this.addTrackedListener(document, "mouseup", () => {
+      this.addTrackedListener(document, "mouseup", ((event: MouseEvent) => {
         this.mouseTrackingDrag = false;
-      });
+        if (
+          event.button === 0 &&
+          (event.shiftKey || event.altKey) &&
+          !this.disposed
+        ) {
+          const text = this.terminal.getSelection();
+          if (text) {
+            this.copyStagedText = text;
+            this.mobileKeyboard?.stageCopy(text);
+            this.writeClipboard(text);
+          }
+        }
+      }) as EventListener);
       this.addTrackedListener(window, "blur", () => {
         this.mouseTrackingDrag = false;
       });

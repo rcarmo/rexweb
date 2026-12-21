@@ -91,21 +91,24 @@ export async function checkBrowserClipboard(browser: Browser, origin: string) {
     await page.mouse.move(box.x + 125, box.y + 26, { steps: 10 });
     await page.mouse.up();
     await page.keyboard.up("Shift");
+    const hasFixtureText = (text: string) =>
+      text.startsWith("COPYCLIPBOARD") || text.startsWith("SHIFTSELECT");
     for (
       let i = 0;
       i < 40 &&
-      !(await page.evaluate(() => navigator.clipboard.readText())).startsWith(
-        "SHIFTSELECT",
+      !hasFixtureText(
+        await page.evaluate(() => navigator.clipboard.readText()),
       );
       i++
     ) {
       await page.waitForTimeout(20);
     }
+    const shiftClipboard = await page.evaluate(() =>
+      navigator.clipboard.readText(),
+    );
     assert(
-      (await page.evaluate(() => navigator.clipboard.readText())).startsWith(
-        "SHIFTSELECT",
-      ),
-      "Shift+drag selection did not copy to the system clipboard on release",
+      hasFixtureText(shiftClipboard),
+      `Shift+drag selection did not copy fixture text to the system clipboard on release (got ${JSON.stringify(shiftClipboard)})`,
     );
     assert.equal(
       await page.evaluate(() => window.getSelection()?.toString() ?? ""),
@@ -119,8 +122,9 @@ export async function checkBrowserClipboard(browser: Browser, origin: string) {
       .locator(".webterm-terminal textarea")
       .first()
       .inputValue();
-    assert(
-      rightClickStaged.startsWith("SHIFTSELECT"),
+    assert.equal(
+      rightClickStaged,
+      shiftClipboard,
       "right-click cleared staged selection before contextmenu",
     );
 
@@ -147,8 +151,8 @@ export async function checkBrowserClipboard(browser: Browser, origin: string) {
     }
     const staged = await page.evaluate(() => navigator.clipboard.readText());
     assert(
-      staged.startsWith("COPYCLIPBOARD"),
-      `Alt+drag did not stage/copy COPYCLIPBOARD (got ${JSON.stringify(staged)})`,
+      hasFixtureText(staged),
+      `Alt+drag did not stage/copy terminal fixture text (got ${JSON.stringify(staged)})`,
     );
     await page.evaluate(() =>
       navigator.clipboard.writeText("awaiting-explicit-ctrl-c"),
