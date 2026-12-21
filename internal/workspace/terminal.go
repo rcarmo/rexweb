@@ -59,12 +59,18 @@ type pane struct {
 type attachment struct {
 	Offset     int64    `json:"offset"`
 	Reset      bool     `json:"reset"`
+	Cols       int      `json:"cols,omitempty"`
+	Rows       int      `json:"rows,omitempty"`
 	AltScreen  bool     `json:"alternate_screen,omitempty"`
 	MouseModes []uint16 `json:"mouse_modes,omitempty"`
+	SetModes   []uint16 `json:"set_modes,omitempty"`
+	ResetModes []uint16 `json:"reset_modes,omitempty"`
 	replay     []byte
+	screen     []byte
 	live       chan paneUpdate
 	wake       chan struct{}
 	size       pty.Winsize
+	truncated  bool
 	exited     bool
 }
 
@@ -312,13 +318,25 @@ func (p *pane) attachLocked(offset int64, consumer string, browser bool) attachm
 	replay := make([]byte, p.end-offset)
 	p.copyHistory(replay, offset)
 	a := attachment{Offset: offset, Reset: reset, replay: replay, exited: p.finished, size: p.size}
-	if browser && reset && oldest > 0 && p.state != nil && p.stateErr == nil {
-		// The bytes that entered the alternate screen or enabled mouse
-		// reporting may have aged out. Retain the authoritative modes.
-		a.AltScreen, _ = p.state.AlternateScreen()
-		if !p.finished {
-			a.MouseModes, _ = p.state.MouseModes()
+	if browser && reset {
+		a.Cols, a.Rows = int(p.size.Cols), int(p.size.Rows)
+	}
+	if browser && reset && p.state != nil && p.stateErr == nil {
+		// The bytes that entered the alternate screen, hid the cursor, or
+		// enabled mouse/paste modes may have aged out. Differential TUIs such
+		// as Pi also skip unchanged rows on same-size redraws, so snapshot the
+		// authoritative alternate screen at p.end without altering stream offsets.
+		altScreen, altErr := p.state.AlternateScreen()
+		if altErr == nil && (oldest > 0 || altScreen) {
+			a.AltScreen = altScreen
+			if !p.finished {
+				a.MouseModes, a.SetModes, a.ResetModes, _ = p.state.TerminalModes()
+			}
+			if altScreen {
+				a.screen, _ = p.state.ScreenSnapshot()
+			}
 		}
+		a.truncated = oldest > 0
 	}
 	if !p.finished {
 		if browser {
@@ -335,7 +353,7 @@ func (p *pane) attachLocked(offset int64, consumer string, browser bool) attachm
 // redrawTruncatedBrowser runs only after a successful upgrade and replay of
 // a truncated alternate screen. An ordinary shell or resume needs no signal.
 func (p *pane) redrawTruncatedBrowser(a attachment) {
-	if !a.AltScreen || a.wake == nil {
+	if !a.truncated || !a.AltScreen || a.wake == nil {
 		return
 	}
 	p.mu.Lock()

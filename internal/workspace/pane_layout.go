@@ -156,7 +156,9 @@ func (s *Store) movePaneToNewTabLocked(item *session, a action) (fields, error) 
 	s.detachLayoutPane(item, source, a.Block)
 	active := item.active
 	name := "Terminal"
-	if p := item.panes[a.Block]; p != nil {
+	if a.WindowLabel != "" {
+		name = label(a.WindowLabel)
+	} else if p := item.panes[a.Block]; p != nil {
 		if title := p.metadataSummary().Title; title != "" {
 			name = label(title)
 		}

@@ -518,43 +518,77 @@ func (s *State) AlternateScreen() (bool, error) {
 // MouseModes returns the enabled DEC modes used by the browser mouse encoder.
 // It is queried only when a browser must rebuild from truncated history.
 func (s *State) MouseModes() ([]uint16, error) {
+	mouse, _, _, err := s.TerminalModes()
+	return mouse, err
+}
+
+// TerminalModes returns DEC private modes needed to seed a browser terminal on
+// reset: active mouse modes, other enabled non-default modes (application
+// cursor keys, focus reporting, bracketed paste), and disabled default-on modes
+// (autowrap, cursor visibility).
+func (s *State) TerminalModes() (mouse []uint16, set []uint16, reset []uint16, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return nil, errors.New("VT terminal closed")
+		return nil, nil, nil, errors.New("VT terminal closed")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	const config = "GhosttyTerminalModeConfig"
 	selector, err := s.abi.value("GhosttyTerminalData", "MODE")
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	mode, err := s.abi.field(config, "mode")
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	value, err := s.abi.field(config, "value")
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	ptr, err := s.alloc(ctx, s.abi.Types[config].Size)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	defer s.free(ctx, ptr, s.abi.Types[config].Size)
 	mem := s.module.Memory()
-	var enabled []uint16
-	for _, number := range [...]uint16{9, 1000, 1002, 1003, 1006} {
+	query := func(number uint16) (bool, error) {
 		mem.WriteUint16Le(ptr+mode.Offset, number) // Bit 15 is clear for DEC modes.
 		if err := s.result(ctx, "ghostty_terminal_get", uint64(s.terminal), selector, uint64(ptr)); err != nil {
-			return nil, err
+			return false, err
 		}
-		if on, _ := mem.ReadByte(ptr + value.Offset); on != 0 {
-			enabled = append(enabled, number)
+		on, _ := mem.ReadByte(ptr + value.Offset)
+		return on != 0, nil
+	}
+	for _, number := range [...]uint16{9, 1000, 1002, 1003, 1006} {
+		on, err := query(number)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if on {
+			mouse = append(mouse, number)
 		}
 	}
-	return enabled, nil
+	for _, number := range [...]uint16{1, 1004, 2004} {
+		on, err := query(number)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if on {
+			set = append(set, number)
+		}
+	}
+	for _, number := range [...]uint16{7, 25} {
+		on, err := query(number)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if !on {
+			reset = append(reset, number)
+		}
+	}
+	return mouse, set, reset, nil
 }
 
 func (s *State) Resize(cols, rows, cellWidth, cellHeight uint32) error {
@@ -594,6 +628,16 @@ func (s *State) Info() Info {
 	return result
 }
 func (s *State) Capture(format string, trim, unwrap bool) ([]byte, error) {
+	return s.capture(format, trim, unwrap, 4095)
+}
+
+// ScreenSnapshot serialises the active terminal screen, modes, tabstops and
+// cursor state without overriding the client's 256-colour palette.
+func (s *State) ScreenSnapshot() ([]byte, error) {
+	return s.capture("vt", false, false, 4094)
+}
+
+func (s *State) capture(format string, trim, unwrap bool, vtExtras uint32) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -630,7 +674,7 @@ func (s *State) Capture(format string, trim, unwrap bool) ([]byte, error) {
 	}
 	if format == "vt" {
 		key, _ := s.abi.value("GhosttyFormatterOption", "EXTRAS")
-		s.put32(s.scratch, 4095)
+		s.put32(s.scratch, vtExtras)
 		if err = s.result(ctx, "ghostty_formatter_set", uint64(formatter), key, uint64(s.scratch)); err != nil {
 			return nil, err
 		}
@@ -707,9 +751,9 @@ type TerminalColors struct {
 
 func DefaultTerminalColors() TerminalColors {
 	return TerminalColors{
-		Foreground: "#e2e2e7",
-		Background: "#28282c",
-		Palette:    []string{"#2e3436", "#cc0000", "#4e9a06", "#c4a000", "#3465a4", "#75507b", "#06989a", "#d3d7cf", "#555753", "#ef2929", "#8ae234", "#fce94f", "#729fcf", "#ad7fa8", "#34e2e2", "#eeeeec"},
+		Foreground: "#8b949e",
+		Background: "#0d1117",
+		Palette:    []string{"#12171e", "#f85149", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#58a6ff", "#8b949e", "#6e7681", "#f85149", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#58a6ff", "#e6edf3"},
 	}
 }
 

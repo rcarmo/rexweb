@@ -93,7 +93,8 @@ export async function checkReplay(page: Page, origin: string) {
           send(data: any): void {
             if (this.record && typeof data === "string") {
               const [kind, value] = JSON.parse(data);
-              if (kind === "stdin") this.record.stdin = (this.record.stdin ?? "") + value;
+              if (kind === "stdin")
+                this.record.stdin = (this.record.stdin ?? "") + value;
             }
             super.send(data);
           }
@@ -178,17 +179,32 @@ export async function checkReplay(page: Page, origin: string) {
       records.some((record: any) => record.enabledInsideReadyHandler === true)
     )
       throw new Error("Input became ready before the parser barrier");
-    if (firstRecord.start <= 0 || !firstRecord.mouseModes?.includes(1002) || !firstRecord.mouseModes?.includes(1006))
-      throw new Error("Truncated replay did not seed the application's active mouse modes");
-    const canvas = await page.locator(".webterm-terminal canvas").first().boundingBox();
+    if (
+      firstRecord.start <= 0 ||
+      !firstRecord.mouseModes?.includes(1002) ||
+      !firstRecord.mouseModes?.includes(1006)
+    )
+      throw new Error(
+        "Truncated replay did not seed the application's active mouse modes",
+      );
+    const canvas = await page
+      .locator(".webterm-terminal canvas")
+      .first()
+      .boundingBox();
     if (!canvas) throw new Error("No canvas for the replay mouse check");
     await page.mouse.click(canvas.x + 15, canvas.y + 12);
     await page.mouse.wheel(0, 100);
     await page.waitForFunction(() => {
       const stdin = (window as any).__replayRecords.at(-1)?.stdin ?? "";
-      return /\x1b\[<0;\d+;\d+M/.test(stdin) && /\x1b\[<0;\d+;\d+m/.test(stdin) && /\x1b\[<65;\d+;\d+M/.test(stdin);
+      return (
+        /\x1b\[<0;\d+;\d+M/.test(stdin) &&
+        /\x1b\[<0;\d+;\d+m/.test(stdin) &&
+        /\x1b\[<65;\d+;\d+M/.test(stdin)
+      );
     });
-    console.log("Replay browser check passed: consumed-byte resume and SGR mouse input after truncated history.");
+    console.log(
+      "Replay browser check passed: consumed-byte resume and SGR mouse input after truncated history.",
+    );
   } finally {
     await fetch(origin + "/api/action", {
       method: "POST",

@@ -50,6 +50,25 @@ func TestMouseModes(t *testing.T) {
 			t.Fatalf("after %q: mouse modes %v, want %v; err=%v", step.input, got, step.want, err)
 		}
 	}
+
+	if _, err := state.Feed([]byte("\x1b[?1049h\x1b[?7l\x1b[?25l\x1b[?1h\x1b[?1004h\x1b[?2004h\x1b[1;1Hbtop\x1b[5;3Hpi")); err != nil {
+		t.Fatal(err)
+	}
+	mouse, set, reset, err := state.TerminalModes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mouse) != 0 || !slices.Equal(set, []uint16{1, 1004, 2004}) || !slices.Equal(reset, []uint16{7, 25}) {
+		t.Fatalf("TerminalModes() = (%v, %v, %v), want ([], [1 1004 2004], [7 25])", mouse, set, reset)
+	}
+	snapshot, err := state.ScreenSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapText := string(snapshot)
+	if strings.Contains(snapText, "\x1b]4;") || !strings.Contains(snapText, "\x1b[?25l") || !strings.Contains(snapText, "\x1b[?7l") || !strings.Contains(snapText, "btop") || !strings.Contains(snapText, "pi") {
+		t.Fatalf("unexpected ScreenSnapshot(): %q", snapText)
+	}
 }
 
 func TestHeadlessCapture(t *testing.T) {

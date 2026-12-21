@@ -6,8 +6,27 @@
  * - Server → Client: stream metadata, replay, ready, live bytes, pong and exit
  */
 
-import { bindMobileKeyboard, isMobileDevice, type KeyboardBinding } from "./mobile-keyboard";
-import { Terminal, FitAddon, Ghostty, SearchAddon, type SearchResults, type SearchOptions, type ITerminalOptions, type ITheme } from "ghostty-web";
+import {
+  bindMobileKeyboard,
+  isMobileDevice,
+  shouldUploadClipboard,
+  type KeyboardBinding,
+} from "./mobile-keyboard";
+import {
+  Terminal,
+  FitAddon,
+  Ghostty,
+  SearchAddon,
+  type SearchResults,
+  type SearchOptions,
+  type ITerminalOptions,
+  type ITheme,
+} from "ghostty-web";
+import {
+  DEFAULT_DARK_THEME,
+  TERMINAL_THEMES,
+  getWorkspaceTheme,
+} from "../themes";
 import { TerminalViewer } from "../viewer";
 
 /** Maximum queued messages before oldest are dropped */
@@ -18,7 +37,16 @@ const RESOURCE_CLEANUP_INTERVAL_MS = 30_000;
 const STDIN_BATCH_DELAY_MS = 10;
 /** Flush stdin batch when it gets large (e.g. paste) */
 const STDIN_BATCH_MAX_CHARS = 8192;
-
+/** Bound OSC 52 base64 payload buffered per clipboard write (~192 KiB decoded UTF-8). */
+const MAX_OSC52_BASE64_BYTES = 262_144;
+const MODIFIER_ONLY_KEYS = new Set([
+  "Control",
+  "Shift",
+  "Meta",
+  "Alt",
+  "AltGraph",
+  "CapsLock",
+]);
 
 /** Shared Ghostty WASM load, including concurrent pane mounts. */
 let sharedGhostty: Promise<Ghostty> | null = null;
@@ -42,409 +70,14 @@ const DEFAULT_FONT_FAMILY =
   '"Fira Code", "Roboto Mono", Menlo, Monaco, Consolas, "Liberation Mono", ' +
   '"DejaVu Sans Mono", "Courier New", monospace';
 
-/** Predefined terminal themes */
-const THEMES: Record<string, ITheme> = {
-  // Tango - default theme (GNOME/xterm.js colors)
-  tango: {
-    background: "#000000",
-    foreground: "#d3d7cf",
-    cursor: "#d3d7cf",
-    cursorAccent: "#000000",
-    selectionBackground: "#d3d7cf",
-    selectionForeground: "#000000",
-    black: "#2e3436",
-    red: "#cc0000",
-    green: "#4e9a06",
-    yellow: "#c4a000",
-    blue: "#3465a4",
-    magenta: "#75507b",
-    cyan: "#06989a",
-    white: "#d3d7cf",
-    brightBlack: "#555753",
-    brightRed: "#ef2929",
-    brightGreen: "#8ae234",
-    brightYellow: "#fce94f",
-    brightBlue: "#729fcf",
-    brightMagenta: "#ad7fa8",
-    brightCyan: "#34e2e2",
-    brightWhite: "#eeeeec",
-  },
-  // Classic xterm (VGA colors, pure black background)
-  xterm: {
-    background: "#000000",
-    foreground: "#e5e5e5",
-    cursor: "#e5e5e5",
-    cursorAccent: "#000000",
-    selectionBackground: "#e5e5e5",
-    selectionForeground: "#000000",
-    black: "#000000",
-    red: "#cd0000",
-    green: "#00cd00",
-    yellow: "#cdcd00",
-    blue: "#0000cd",
-    magenta: "#cd00cd",
-    cyan: "#00cdcd",
-    white: "#e5e5e5",
-    brightBlack: "#4d4d4d",
-    brightRed: "#ff0000",
-    brightGreen: "#00ff00",
-    brightYellow: "#ffff00",
-    brightBlue: "#0000ff",
-    brightMagenta: "#ff00ff",
-    brightCyan: "#00ffff",
-    brightWhite: "#ffffff",
-  },
-  // Monokai Classic
-  monokai: {
-    background: "#272822",
-    foreground: "#fdfff1",
-    cursor: "#fdfff1",
-    cursorAccent: "#272822",
-    selectionBackground: "#fdfff1",
-    selectionForeground: "#272822",
-    black: "#272822",
-    red: "#f92672",
-    green: "#a6e22e",
-    yellow: "#e6db74",
-    blue: "#fd971f",
-    magenta: "#ae81ff",
-    cyan: "#66d9ef",
-    white: "#fdfff1",
-    brightBlack: "#6e7066",
-    brightRed: "#f92672",
-    brightGreen: "#a6e22e",
-    brightYellow: "#e6db74",
-    brightBlue: "#fd971f",
-    brightMagenta: "#ae81ff",
-    brightCyan: "#66d9ef",
-    brightWhite: "#fdfff1",
-  },
-  // Monokai Pro
-  "monokai-pro": {
-    background: "#2d2a2e",
-    foreground: "#fcfcfa",
-    cursor: "#fcfcfa",
-    cursorAccent: "#2d2a2e",
-    selectionBackground: "#fcfcfa",
-    selectionForeground: "#2d2a2e",
-    black: "#403e41",
-    red: "#ff6188",
-    green: "#a9dc76",
-    yellow: "#ffd866",
-    blue: "#fc9867",
-    magenta: "#ab9df2",
-    cyan: "#78dce8",
-    white: "#fcfcfa",
-    brightBlack: "#727072",
-    brightRed: "#ff6188",
-    brightGreen: "#a9dc76",
-    brightYellow: "#ffd866",
-    brightBlue: "#fc9867",
-    brightMagenta: "#ab9df2",
-    brightCyan: "#78dce8",
-    brightWhite: "#fcfcfa",
-  },
-  // Monokai Pro Ristretto (warmer variant)
-  ristretto: {
-    background: "#2d2525",
-    foreground: "#fff1f3",
-    cursor: "#fff1f3",
-    cursorAccent: "#2d2525",
-    selectionBackground: "#fff1f3",
-    selectionForeground: "#2d2525",
-    black: "#2c2525",
-    red: "#fd6883",
-    green: "#adda78",
-    yellow: "#f9cc6c",
-    blue: "#f38d70",
-    magenta: "#a8a9eb",
-    cyan: "#85dacc",
-    white: "#f9f8f5",
-    brightBlack: "#655761",
-    brightRed: "#fd6883",
-    brightGreen: "#adda78",
-    brightYellow: "#f9cc6c",
-    brightBlue: "#f38d70",
-    brightMagenta: "#a8a9eb",
-    brightCyan: "#85dacc",
-    brightWhite: "#f9f8f5",
-  },
-  // Dark themes
-  dark: {
-    background: "#1e1e1e",
-    foreground: "#d4d4d4",
-    cursor: "#aeafad",
-    cursorAccent: "#1e1e1e",
-    selectionBackground: "#d4d4d4",
-    selectionForeground: "#1e1e1e",
-    black: "#000000",
-    red: "#cd3131",
-    green: "#0dbc79",
-    yellow: "#e5e510",
-    blue: "#2472c8",
-    magenta: "#bc3fbc",
-    cyan: "#11a8cd",
-    white: "#e5e5e5",
-    brightBlack: "#666666",
-    brightRed: "#f14c4c",
-    brightGreen: "#23d18b",
-    brightYellow: "#f5f543",
-    brightBlue: "#3b8eea",
-    brightMagenta: "#d670d6",
-    brightCyan: "#29b8db",
-    brightWhite: "#ffffff",
-  },
-  light: {
-    background: "#ffffff",
-    foreground: "#383a42",
-    cursor: "#526eff",
-    cursorAccent: "#ffffff",
-    selectionBackground: "#383a42",
-    selectionForeground: "#ffffff",
-    black: "#000000",
-    red: "#e45649",
-    green: "#50a14f",
-    yellow: "#c18401",
-    blue: "#4078f2",
-    magenta: "#a626a4",
-    cyan: "#0184bc",
-    white: "#a0a1a7",
-    brightBlack: "#5c6370",
-    brightRed: "#e06c75",
-    brightGreen: "#98c379",
-    brightYellow: "#d19a66",
-    brightBlue: "#61afef",
-    brightMagenta: "#c678dd",
-    brightCyan: "#56b6c2",
-    brightWhite: "#ffffff",
-  },
-  dracula: {
-    background: "#282a36",
-    foreground: "#f8f8f2",
-    cursor: "#f8f8f2",
-    cursorAccent: "#282a36",
-    selectionBackground: "#f8f8f2",
-    selectionForeground: "#282a36",
-    black: "#21222c",
-    red: "#ff5555",
-    green: "#50fa7b",
-    yellow: "#f1fa8c",
-    blue: "#bd93f9",
-    magenta: "#ff79c6",
-    cyan: "#8be9fd",
-    white: "#f8f8f2",
-    brightBlack: "#6272a4",
-    brightRed: "#ff6e6e",
-    brightGreen: "#69ff94",
-    brightYellow: "#ffffa5",
-    brightBlue: "#d6acff",
-    brightMagenta: "#ff92df",
-    brightCyan: "#a4ffff",
-    brightWhite: "#ffffff",
-  },
-  catppuccin: {
-    background: "#1e1e2e",
-    foreground: "#cdd6f4",
-    cursor: "#f5e0dc",
-    cursorAccent: "#1e1e2e",
-    selectionBackground: "#cdd6f4",
-    selectionForeground: "#1e1e2e",
-    black: "#45475a",
-    red: "#f38ba8",
-    green: "#a6e3a1",
-    yellow: "#f9e2af",
-    blue: "#89b4fa",
-    magenta: "#f5c2e7",
-    cyan: "#94e2d5",
-    white: "#bac2de",
-    brightBlack: "#585b70",
-    brightRed: "#f38ba8",
-    brightGreen: "#a6e3a1",
-    brightYellow: "#f9e2af",
-    brightBlue: "#89b4fa",
-    brightMagenta: "#f5c2e7",
-    brightCyan: "#94e2d5",
-    brightWhite: "#a6adc8",
-  },
-  nord: {
-    background: "#2e3440",
-    foreground: "#d8dee9",
-    cursor: "#d8dee9",
-    cursorAccent: "#2e3440",
-    selectionBackground: "#d8dee9",
-    selectionForeground: "#2e3440",
-    black: "#3b4252",
-    red: "#bf616a",
-    green: "#a3be8c",
-    yellow: "#ebcb8b",
-    blue: "#81a1c1",
-    magenta: "#b48ead",
-    cyan: "#88c0d0",
-    white: "#e5e9f0",
-    brightBlack: "#4c566a",
-    brightRed: "#bf616a",
-    brightGreen: "#a3be8c",
-    brightYellow: "#ebcb8b",
-    brightBlue: "#81a1c1",
-    brightMagenta: "#b48ead",
-    brightCyan: "#8fbcbb",
-    brightWhite: "#eceff4",
-  },
-  gruvbox: {
-    background: "#282828",
-    foreground: "#ebdbb2",
-    cursor: "#ebdbb2",
-    cursorAccent: "#282828",
-    selectionBackground: "#ebdbb2",
-    selectionForeground: "#282828",
-    black: "#282828",
-    red: "#cc241d",
-    green: "#98971a",
-    yellow: "#d79921",
-    blue: "#458588",
-    magenta: "#b16286",
-    cyan: "#689d6a",
-    white: "#a89984",
-    brightBlack: "#928374",
-    brightRed: "#fb4934",
-    brightGreen: "#b8bb26",
-    brightYellow: "#fabd2f",
-    brightBlue: "#83a598",
-    brightMagenta: "#d3869b",
-    brightCyan: "#8ec07c",
-    brightWhite: "#ebdbb2",
-  },
-  solarized: {
-    background: "#002b36",
-    foreground: "#839496",
-    cursor: "#839496",
-    cursorAccent: "#002b36",
-    selectionBackground: "#839496",
-    selectionForeground: "#002b36",
-    black: "#073642",
-    red: "#dc322f",
-    green: "#859900",
-    yellow: "#b58900",
-    blue: "#268bd2",
-    magenta: "#d33682",
-    cyan: "#2aa198",
-    white: "#eee8d5",
-    brightBlack: "#586e75",
-    brightRed: "#cb4b16",
-    brightGreen: "#586e75",
-    brightYellow: "#657b83",
-    brightBlue: "#839496",
-    brightMagenta: "#6c71c4",
-    brightCyan: "#93a1a1",
-    brightWhite: "#fdf6e3",
-  },
-  tokyo: {
-    background: "#1a1b26",
-    foreground: "#a9b1d6",
-    cursor: "#c0caf5",
-    cursorAccent: "#1a1b26",
-    selectionBackground: "#a9b1d6",
-    selectionForeground: "#1a1b26",
-    black: "#15161e",
-    red: "#f7768e",
-    green: "#9ece6a",
-    yellow: "#e0af68",
-    blue: "#7aa2f7",
-    magenta: "#bb9af7",
-    cyan: "#7dcfff",
-    white: "#a9b1d6",
-    brightBlack: "#414868",
-    brightRed: "#f7768e",
-    brightGreen: "#9ece6a",
-    brightYellow: "#e0af68",
-    brightBlue: "#7aa2f7",
-    brightMagenta: "#bb9af7",
-    brightCyan: "#7dcfff",
-    brightWhite: "#c0caf5",
-  },
-  // Miasma - earthy warm tones
-  miasma: {
-    background: "#222222",
-    foreground: "#c2c2b0",
-    cursor: "#c2c2b0",
-    cursorAccent: "#222222",
-    selectionBackground: "#c2c2b0",
-    selectionForeground: "#222222",
-    black: "#000000",
-    red: "#685742",
-    green: "#5f875f",
-    yellow: "#b36d43",
-    blue: "#78824b",
-    magenta: "#bb7744",
-    cyan: "#c9a554",
-    white: "#d7c483",
-    brightBlack: "#666666",
-    brightRed: "#685742",
-    brightGreen: "#5f875f",
-    brightYellow: "#b36d43",
-    brightBlue: "#78824b",
-    brightMagenta: "#bb7744",
-    brightCyan: "#c9a554",
-    brightWhite: "#d7c483",
-  },
-  // GitHub Dark Dimmed
-  github: {
-    background: "#1c2128",
-    foreground: "#adbac7",
-    cursor: "#adbac7",
-    cursorAccent: "#1c2128",
-    selectionBackground: "#adbac7",
-    selectionForeground: "#1c2128",
-    black: "#545d68",
-    red: "#f47067",
-    green: "#57ab5a",
-    yellow: "#c69026",
-    blue: "#539bf5",
-    magenta: "#b083f0",
-    cyan: "#39c5cf",
-    white: "#909dab",
-    brightBlack: "#636e7b",
-    brightRed: "#ff938a",
-    brightGreen: "#6bc46d",
-    brightYellow: "#daaa3f",
-    brightBlue: "#6cb6ff",
-    brightMagenta: "#dcbdfb",
-    brightCyan: "#56d4dd",
-    brightWhite: "#cdd9e5",
-  },
-  // Gotham - dark blue-cyan
-  gotham: {
-    background: "#0c1014",
-    foreground: "#99d1ce",
-    cursor: "#99d1ce",
-    cursorAccent: "#0c1014",
-    selectionBackground: "#99d1ce",
-    selectionForeground: "#0c1014",
-    black: "#0c1014",
-    red: "#c23127",
-    green: "#2aa889",
-    yellow: "#edb443",
-    blue: "#195466",
-    magenta: "#4e5166",
-    cyan: "#33859e",
-    white: "#99d1ce",
-    brightBlack: "#0c1014",
-    brightRed: "#c23127",
-    brightGreen: "#2aa889",
-    brightYellow: "#edb443",
-    brightBlue: "#195466",
-    brightMagenta: "#4e5166",
-    brightCyan: "#33859e",
-    brightWhite: "#99d1ce",
-  },
-};
-
+const THEMES: Readonly<Record<string, ITheme>> = TERMINAL_THEMES;
 
 /** Configuration options passed via data attributes or window config */
 interface TerminalConfig {
-  renderer?: ITerminalOptions['renderer'];
+  renderer?: ITerminalOptions["renderer"];
   bidi?: boolean;
-  uploadFile?: (file:File)=>Promise<string>;
+  canUpload?: () => boolean;
+  uploadFile?: (file: File) => Promise<string>;
   autofocus?: boolean;
   fontFamily?: string;
   fontSize?: number;
@@ -463,11 +96,15 @@ function parseConfig(element: HTMLElement): TerminalConfig {
       const varMatch = fontFamily.match(/var\(([^)]+)\)/);
       if (varMatch) {
         const varName = varMatch[1].trim();
-        const resolved = getComputedStyle(document.documentElement).getPropertyValue(varName).trim();
+        const resolved = getComputedStyle(document.documentElement)
+          .getPropertyValue(varName)
+          .trim();
         if (resolved) {
           fontFamily = resolved;
         } else {
-          console.warn(`[webterm] CSS variable ${varName} not found, using default font`);
+          console.warn(
+            `[webterm] CSS variable ${varName} not found, using default font`,
+          );
           fontFamily = DEFAULT_FONT_FAMILY;
         }
       }
@@ -481,16 +118,11 @@ function parseConfig(element: HTMLElement): TerminalConfig {
     config.scrollback = parseInt(element.dataset.scrollback, 10);
   }
   if (element.dataset.theme) {
-    const themeName = element.dataset.theme.toLowerCase();
-    if (themeName in THEMES) {
-      config.theme = THEMES[themeName];
+    const resolved = getWorkspaceTheme(element.dataset.theme);
+    if (resolved) {
+      config.theme = resolved.terminal;
     } else {
-      // Try parsing as JSON for custom themes
-      try {
-        config.theme = JSON.parse(element.dataset.theme) as ITheme;
-      } catch (e) {
-        console.warn(`[webterm] Unknown theme "${element.dataset.theme}"`, e);
-      }
+      console.warn(`[webterm] Unsupported theme "${element.dataset.theme}"`);
     }
   }
 
@@ -503,11 +135,11 @@ function getWasmPath(): string {
   const scripts = document.querySelectorAll('script[src*="terminal.js"]');
   if (scripts.length > 0) {
     const scriptSrc = (scripts[0] as HTMLScriptElement).src;
-    const basePath = scriptSrc.substring(0, scriptSrc.lastIndexOf('/') + 1);
-    return basePath + 'ghostty-vt.wasm';
+    const basePath = scriptSrc.substring(0, scriptSrc.lastIndexOf("/") + 1);
+    return basePath + "ghostty-vt.wasm";
   }
   // Fallback to common static paths
-  return new URL('static/js/ghostty-vt.wasm', document.baseURI).href;
+  return new URL("static/js/ghostty-vt.wasm", document.baseURI).href;
 }
 
 /**
@@ -552,11 +184,19 @@ class WebTerminal {
   private streamEpoch = 0;
   private connectPending = false;
   private searchAddon = new SearchAddon();
-  private uploadHandler?: (file:File)=>Promise<string>;
+  private canUploadHandler?: () => boolean;
+  private uploadHandler?: (file: File) => Promise<string>;
   private searchListener?: (result: SearchResults) => void;
   private mobilePositionFrame?: number;
   private composing = false;
   private copyStaged = false;
+  private copyStagedText = "";
+  private internalCopyInFlight = false;
+  private mouseTrackingDrag = false;
+  private liveStream = false;
+  private osc52State = 0;
+  private osc52TargetBytes = 0;
+  private osc52Buffer: number[] = [];
   private viewer?: TerminalViewer;
   private resumeButton?: HTMLButtonElement;
   private browserViewer = false;
@@ -602,12 +242,22 @@ class WebTerminal {
     wsUrl: string,
     config: TerminalConfig,
   ): Promise<WebTerminal> {
-    const ghostty = await getSharedGhostty();
-
-    // Build terminal options
-    const themeToUse = config.theme ?? THEMES.tango;
+    // Build terminal options and warm the embedded font alongside WASM init so
+    // the initial mount measures the same cell grid as later tab remounts.
+    const themeToUse = config.theme ?? TERMINAL_THEMES[DEFAULT_DARK_THEME];
     const fontFamily = config.fontFamily?.trim() || DEFAULT_FONT_FAMILY;
     const fontSize = config.fontSize ?? 16;
+    const fontWarmup =
+      "fonts" in document
+        ? Promise.race([
+            document.fonts
+              .load(`${fontSize}px ${fontFamily}`)
+              .then(() => document.fonts.ready)
+              .catch(() => undefined),
+            new Promise((resolve) => setTimeout(resolve, 300)),
+          ])
+        : Promise.resolve();
+    const [ghostty] = await Promise.all([getSharedGhostty(), fontWarmup]);
 
     const defaultScrollback = isMobileDevice() ? 200 : 1000;
     const options: ITerminalOptions = {
@@ -621,6 +271,10 @@ class WebTerminal {
       theme: themeToUse,
       ghostty,
       emitTerminalResponses: false,
+      // Keep copy on the browser's trusted copy event. Direct Clipboard API
+      // writes lose activation in Safari and while a TUI keeps repainting.
+      copyMode: "native",
+      copyOnSelect: false,
     };
 
     const terminal = new Terminal(options);
@@ -632,7 +286,8 @@ class WebTerminal {
     // the pinned fork. Suppress that container focus before it can steal focus
     // from a pane selected by the workspace (or from a host/search dialog).
     terminal.focus = () => {
-      if (config.autofocus ?? true) terminal.textarea?.focus({ preventScroll: true });
+      if (config.autofocus ?? true)
+        terminal.textarea?.focus({ preventScroll: true });
     };
     await terminal.openAsync(container);
 
@@ -646,13 +301,18 @@ class WebTerminal {
       config.autofocus ?? true,
       themeToUse,
     );
-    instance.uploadHandler=config.uploadFile;
+    instance.canUploadHandler = config.canUpload;
+    instance.uploadHandler = config.uploadFile;
     instance.initialize();
     return instance;
   }
 
   /** Initialize event handlers and connect */
   private initialize(): void {
+    // Fit immediately when mounted into an already laid-out pane so initial
+    // replay parses at the real grid size rather than the 80×24 default.
+    this.fit();
+
     // Wait for fonts to load before fitting to ensure correct measurements
     //
     // FONT INITIALIZATION (ghostty-web):
@@ -660,7 +320,7 @@ class WebTerminal {
     // 1. At Terminal construction time via ITerminalOptions.fontFamily
     // 2. After web fonts load via terminal.loadFonts()
     //    - Re-measures font metrics and triggers a full re-render
-    this.waitForFonts().then(() => {
+    void this.waitForFonts().then(() => {
       if (this.disposed) return;
       if (
         typeof (this.terminal as unknown as { loadFonts?: () => void })
@@ -686,6 +346,14 @@ class WebTerminal {
     this.terminal.onWriteError(() => this.failStream());
     this.terminal.onWriteParsed(() => this.positionInput());
     this.terminal.onScroll(() => this.positionInput());
+    this.terminal.onSelectionChange(() => {
+      const text = this.terminal.getSelection();
+      if (text) {
+        this.copyStagedText = text;
+        this.mobileKeyboard?.stageCopy(text);
+        this.writeClipboard(text);
+      }
+    });
 
     // Handle terminal input
     this.terminal.onData((data) => {
@@ -697,7 +365,15 @@ class WebTerminal {
     this.terminal.onResize((size) => {
       if (this.isValidSize(size.cols, size.rows)) {
         this.lastValidSize = { cols: size.cols, rows: size.rows };
-        this.send(["resize", { width: size.cols, height: size.rows, cell_width:Math.round(this.terminal.renderer?.charWidth??0),cell_height:Math.round(this.terminal.renderer?.charHeight??0) }]);
+        this.send([
+          "resize",
+          {
+            width: size.cols,
+            height: size.rows,
+            cell_width: Math.round(this.terminal.renderer?.charWidth ?? 0),
+            cell_height: Math.round(this.terminal.renderer?.charHeight ?? 0),
+          },
+        ]);
         this.positionInput();
       }
     });
@@ -708,15 +384,17 @@ class WebTerminal {
         this.element,
         (text) => {
           this.terminal.clearSelection();
+          this.copyStagedText = "";
           this.sendStdin(text);
         },
         (text) => {
           if (this.ready) this.terminal.paste(text);
         },
         () => this.cursorAnchor(),
-        () => this.terminal.getSelection(),
-        () => this.terminal.copySelection(),
-        files=>this.uploadFiles(files),
+        () => this.copyStagedText || this.terminal.getSelection(),
+        () => this.terminal.clearSelection(),
+        () => this.canUpload(),
+        (files) => this.uploadFiles(files),
       );
     // Ghostty's focus() targets its contenteditable container, but its native
     // beforeinput/composition listeners belong to the textarea. Use one actual
@@ -729,21 +407,35 @@ class WebTerminal {
     if (!this.mobileKeyboard && this.terminal.textarea) {
       const input = this.terminal.textarea;
       Object.assign(input.style, {
-        clipPath: "none", height: "20px", padding: "0", margin: "0",
-        border: "0", outline: "none", fontFamily: this.fontFamily,
-        fontSize: `${this.fontSize}px`, caretColor: "transparent",
+        clipPath: "inset(50%)",
+        height: "20px",
+        padding: "0",
+        margin: "0",
+        border: "0",
+        outline: "none",
+        color: "transparent",
+        background: "transparent",
+        fontFamily: this.fontFamily,
+        fontSize: `${this.fontSize}px`,
+        caretColor: "transparent",
+        userSelect: "none",
       });
       this.addTrackedListener(input, "focus", () => this.updateInputPosition());
       this.addTrackedListener(input, "compositionstart", () => {
         this.updateInputPosition();
+        input.style.clipPath = "none";
         this.composing = true;
         this.copyStaged = false;
+        this.copyStagedText = "";
       });
-      this.addTrackedListener(input, "compositionupdate", ((event: CompositionEvent) => {
+      this.addTrackedListener(input, "compositionupdate", ((
+        event: CompositionEvent,
+      ) => {
         this.terminal.setPreedit(event.data);
       }) as EventListener);
       this.addTrackedListener(input, "compositionend", () => {
         this.composing = false;
+        input.style.clipPath = "inset(50%)";
         this.terminal.clearPreedit();
         this.positionInput();
       });
@@ -751,41 +443,128 @@ class WebTerminal {
         if (!this.composing) input.value = "";
       });
       this.addTrackedListener(input, "blur", () => {
-        if (!this.composing) { input.value = ""; this.terminal.clearPreedit(); }
+        if (!this.composing) {
+          input.value = "";
+          input.style.clipPath = "inset(50%)";
+          this.terminal.clearPreedit();
+        }
       });
-      this.addTrackedListener(this.element, "mousedown", (event) => {
+      this.addTrackedListener(this.element, "mousedown", ((
+        event: MouseEvent,
+      ) => {
+        const secondaryMacClick =
+          event.ctrlKey && /Mac|iPhone|iPad/.test(navigator.platform);
+        if (event.button === 0 && !secondaryMacClick) {
+          this.copyStaged = false;
+          this.copyStagedText = "";
+          if (
+            !event.shiftKey &&
+            !event.altKey &&
+            this.terminal.hasMouseTracking()
+          ) {
+            this.mouseTrackingDrag = true;
+          }
+        }
         event.preventDefault();
         this.focus(true);
+      }) as EventListener);
+      // Forward drag motion when a mouse-tracking gesture (e.g. Pi fullscreen
+      // selection auto-scroll) crosses outside the terminal container.
+      this.addTrackedListener(document, "mousemove", ((event: MouseEvent) => {
+        if (!this.mouseTrackingDrag) return;
+        if ((event.buttons & 1) === 0) {
+          this.mouseTrackingDrag = false;
+          return;
+        }
+        if (this.element.contains(event.target as Node)) return;
+        const canvas = this.terminal.renderer?.getCanvas();
+        if (!canvas) return;
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const clientX = Math.max(
+          rect.left,
+          Math.min(rect.right - 1, event.clientX),
+        );
+        const clientY = Math.max(
+          rect.top,
+          Math.min(rect.bottom - 1, event.clientY),
+        );
+        this.element.dispatchEvent(
+          new MouseEvent("mousemove", {
+            bubbles: false,
+            cancelable: true,
+            clientX,
+            clientY,
+            button: 0,
+            buttons: event.buttons,
+            shiftKey: event.shiftKey,
+            altKey: event.altKey,
+            ctrlKey: event.ctrlKey,
+            metaKey: event.metaKey,
+          }),
+        );
+      }) as EventListener);
+      this.addTrackedListener(document, "mouseup", () => {
+        this.mouseTrackingDrag = false;
+      });
+      this.addTrackedListener(window, "blur", () => {
+        this.mouseTrackingDrag = false;
       });
       // SelectionManager temporarily moves the same textarea for native copy.
       // Restore the caret box after its document-level click/copy cleanup.
-      this.addTrackedListener(this.element, "click", () => this.positionInput());
-      this.addTrackedListener(document, "scroll", () => this.positionInput(), { capture: true, passive: true });
+      this.addTrackedListener(this.element, "click", () =>
+        this.positionInput(),
+      );
+      this.addTrackedListener(document, "scroll", () => this.positionInput(), {
+        capture: true,
+        passive: true,
+      });
       this.updateInputPosition();
     }
     this.setupTouchSelection();
-    this.addTrackedListener(this.element,'paste',((event:ClipboardEvent)=>{
-      const files=Array.from(event.clipboardData?.files??[]);
-      if(files.length){event.preventDefault();event.stopImmediatePropagation();this.uploadFiles(files);}
-    }) as EventListener,{capture:true});
-    this.addTrackedListener(this.element,'dragover',((event:DragEvent)=>{
-      if(event.dataTransfer?.types.includes('Files'))event.preventDefault();
+    this.addTrackedListener(
+      this.element,
+      "paste",
+      ((event: ClipboardEvent) => {
+        const files = shouldUploadClipboard(
+          event.clipboardData,
+          this.canUpload(),
+        );
+        if (files.length) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          this.uploadFiles(files);
+        }
+      }) as EventListener,
+      { capture: true },
+    );
+    this.addTrackedListener(this.element, "dragover", ((event: DragEvent) => {
+      if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
     }) as EventListener);
-    this.addTrackedListener(this.element,'drop',((event:DragEvent)=>{
-      const files=Array.from(event.dataTransfer?.files??[]);if(files.length){event.preventDefault();event.stopPropagation();this.uploadFiles(files);}
+    this.addTrackedListener(this.element, "drop", ((event: DragEvent) => {
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      if (files.length) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.uploadFiles(files);
+      }
     }) as EventListener);
     this.addTrackedListener(this.element, "contextmenu", () => {
       if (this.mobileKeyboard) this.mobileKeyboard.prepareCopy();
       else this.prepareNativeCopy();
     });
     this.addTrackedListener(this.element, "copy", ((event: ClipboardEvent) => {
-      const text = this.terminal.getSelection();
+      const text = this.copyStagedText || this.terminal.getSelection();
       if (text && event.clipboardData) {
         event.preventDefault();
         event.stopPropagation();
         event.clipboardData.setData("text/plain", text);
-        if (this.terminal.textarea && !this.composing) this.terminal.textarea.value = "";
+        if (this.terminal.textarea && !this.composing)
+          this.terminal.textarea.value = "";
         this.copyStaged = false;
+        if (!this.internalCopyInFlight) {
+          this.copyStagedText = "";
+        }
         this.positionInput();
       }
     }) as EventListener);
@@ -799,17 +578,66 @@ class WebTerminal {
           event.stopPropagation();
           return;
         }
-        if (
-          this.copyStaged &&
-          !(
-            (event.ctrlKey || event.metaKey) &&
-            event.key.toLowerCase() === "c"
-          ) &&
-          this.terminal.textarea
-        ) {
-          this.terminal.textarea.value = "";
-          this.copyStaged = false;
+        if (MODIFIER_ONLY_KEYS.has(event.key)) {
+          return;
         }
+        const keyLower = event.key.toLowerCase();
+        const copyChord =
+          (event.ctrlKey || event.metaKey) &&
+          !event.altKey &&
+          (event.code === "KeyC" || keyLower === "c");
+        if (copyChord) {
+          const selected = this.copyStagedText || this.terminal.getSelection();
+          if (selected) {
+            this.copyStagedText = selected;
+            this.prepareNativeCopy();
+            // execCommand runs inside this trusted key event and reaches the
+            // browser-owned copy handler. Prevent a failed/continuing Ctrl+C
+            // only after the copy event succeeded.
+            if (document.execCommand("copy")) {
+              if (event.ctrlKey && !event.shiftKey && !event.metaKey) {
+                this.terminal.clearSelection();
+                this.copyStagedText = "";
+              } else {
+                this.copyStagedText = selected;
+              }
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              return;
+            }
+          }
+          if (this.terminal.textarea) this.terminal.textarea.value = "";
+          this.copyStaged = false;
+          this.copyStagedText = "";
+          if (event.metaKey || event.shiftKey) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return;
+          }
+          return;
+        }
+        const pasteChord =
+          (event.ctrlKey || event.metaKey) &&
+          !event.altKey &&
+          (event.code === "KeyV" || keyLower === "v");
+        if (pasteChord) {
+          if (this.terminal.textarea && !this.composing) {
+            this.terminal.textarea.value = "";
+            if (
+              !this.mobileKeyboard &&
+              document.activeElement !== this.terminal.textarea
+            ) {
+              this.terminal.textarea.focus({ preventScroll: true });
+            }
+          }
+          this.copyStaged = false;
+          return;
+        }
+        if (this.terminal.textarea && !this.composing) {
+          this.terminal.textarea.value = "";
+        }
+        this.copyStaged = false;
+        this.copyStagedText = "";
       }) as EventListener,
       { capture: true },
     );
@@ -820,29 +648,32 @@ class WebTerminal {
     // A browser tab/iframe hands off its viewer instead of fighting the
     // server's single-connection guard. No PTY or server layout is recreated.
     const viewerURL = new URL(this.wsUrl, location.href);
-    const key = JSON.stringify([viewerURL.pathname, ...['host', 'session', 'block'].map(k => viewerURL.searchParams.get(k) || '')]);
-    this.viewer = new TerminalViewer(key, () => {
-      if (this.resumeButton) {
-        this.resumeButton.disabled = true;
-        this.resumeButton.textContent = 'Connecting…';
-      }
-      this.reconnectAttempts = 0; this.connect();
-    }, () => this.pauseViewer());
+    const key = JSON.stringify([
+      viewerURL.pathname,
+      ...["host", "session", "block"].map(
+        (k) => viewerURL.searchParams.get(k) || "",
+      ),
+    ]);
+    this.viewer = new TerminalViewer(
+      key,
+      () => {
+        if (this.resumeButton) {
+          this.resumeButton.disabled = true;
+          this.resumeButton.textContent = "Connecting…";
+        }
+        this.reconnectAttempts = 0;
+        this.connect();
+      },
+      () => this.pauseViewer(),
+    );
     // Connect WebSocket
     this.connect();
 
-    const restorePresentation = () => {
-      if (document.hidden) return;
-      this.fit();
-      this.terminal.refresh();
-      // Repaint locally. Returning to a tab at the same size must not signal
-      // the running application or disturb its input.
-      if (!this.ready) this.connect();
-      if (this.autofocus || this.element.contains(document.activeElement)) this.focus();
-    };
+    const restore = () => this.restorePresentation();
 
     this.addTrackedListener(document, "visibilitychange", () => {
       if (document.hidden) {
+        this.terminal.suspend();
         this.stopHeartbeatWatchdog();
         this.cancelReconnect();
       } else {
@@ -850,12 +681,29 @@ class WebTerminal {
           this.checkHeartbeat();
           if (this.ready) this.startHeartbeatWatchdog();
         }
-        restorePresentation();
+        restore();
       }
     });
-    this.addTrackedListener(window, "focus", restorePresentation);
+    this.addTrackedListener(window, "focus", restore);
     // Safari can restore tabs via bfcache without a focus event.
-    this.addTrackedListener(window, "pageshow", restorePresentation);
+    this.addTrackedListener(window, "pageshow", restore);
+  }
+
+  /** Repaint locally after tab switch, visibility restore or pane unzoom without signalling the PTY. */
+  restorePresentation(): void {
+    if (this.disposed || document.hidden) return;
+    this.terminal.resume();
+    this.fit();
+    this.terminal.refresh();
+    if (!this.ready) this.connect();
+    if (this.autofocus || this.element.contains(document.activeElement)) {
+      this.focus();
+    }
+    requestAnimationFrame(() => {
+      if (this.disposed || document.hidden) return;
+      this.fit();
+      this.terminal.refresh();
+    });
   }
 
   private setupTouchSelection(): void {
@@ -874,6 +722,10 @@ class WebTerminal {
         clientY: touch.clientY,
         button: 0,
         buttons: type === "mouseup" ? 0 : 1,
+      });
+      Object.defineProperties(event, {
+        offsetX: { value: touch.clientX - rect.left },
+        offsetY: { value: touch.clientY - rect.top },
       });
       canvas.dispatchEvent(event);
     };
@@ -934,8 +786,7 @@ class WebTerminal {
     // Try to get metrics from renderer (private but accessible at runtime)
     const termAny = this.terminal as unknown as Record<string, unknown>;
     const renderer = termAny.renderer as
-      | { getMetrics?: () => { width: number; height: number } }
-      | undefined;
+      { getMetrics?: () => { width: number; height: number } } | undefined;
 
     let cellWidth: number;
     let cellHeight: number;
@@ -1031,8 +882,14 @@ class WebTerminal {
   }
 
   private canConnect(): boolean {
-    return this.workspaceAvailable && !document.hidden && !this.disposed && !this.exited && !this.viewerMoved &&
-      (!this.viewer || this.viewer.active);
+    return (
+      this.workspaceAvailable &&
+      !document.hidden &&
+      !this.disposed &&
+      !this.exited &&
+      !this.viewerMoved &&
+      (!this.viewer || this.viewer.active)
+    );
   }
 
   /** Connect only after the previous transport's parser callbacks finish. */
@@ -1057,16 +914,19 @@ class WebTerminal {
   private openSocket(takeover: boolean): void {
     const gen = ++this.socketGeneration;
     const url = new URL(this.wsUrl, window.location.href);
-    if (this.streamOffset !== undefined) url.searchParams.set("offset", String(this.streamOffset));
+    if (this.streamOffset !== undefined)
+      url.searchParams.set("offset", String(this.streamOffset));
     if (takeover) url.searchParams.set("takeover", "1");
-    const socket = this.socket = new WebSocket(url);
+    const socket = (this.socket = new WebSocket(url));
     socket.binaryType = "arraybuffer";
     this.lastMessageAt = Date.now();
     this.lastPongAt = 0;
     this.readyTimer = window.setTimeout(() => {
       if (this.socket === socket && !this.ready) this.dropSocket(socket);
     }, 25000);
-    socket.addEventListener("close", event => this.dropSocket(socket, event.code === 4001));
+    socket.addEventListener("close", (event) =>
+      this.dropSocket(socket, event.code === 4001),
+    );
     socket.addEventListener("message", (event) => {
       if (this.socket !== socket || gen !== this.socketGeneration) return;
       this.handleMessage(event.data, gen);
@@ -1084,6 +944,8 @@ class WebTerminal {
     this.viewerMoved = moved;
     this.takingOver = false;
     this.ready = false;
+    this.liveStream = false;
+    this.resetOsc52();
     this.pendingStdin = "";
     window.clearTimeout(this.pendingStdinTimer);
     this.pendingStdinTimer = undefined;
@@ -1125,30 +987,40 @@ class WebTerminal {
   private pauseViewer(): void {
     this.flushStdin();
     this.ready = false;
+    this.liveStream = false;
+    this.resetOsc52();
     this.messageQueue.length = 0;
-    this.cancelReconnect(); this.clearReadyDeadline(); this.stopHeartbeatWatchdog();
-    const socket = this.socket; this.socket = null; socket?.close();
-    this.element.classList.remove('-connected', '-disconnected');
-    this.element.classList.add('-paused');
+    this.cancelReconnect();
+    this.clearReadyDeadline();
+    this.stopHeartbeatWatchdog();
+    const socket = this.socket;
+    this.socket = null;
+    socket?.close();
+    this.element.classList.remove("-connected", "-disconnected");
+    this.element.classList.add("-paused");
     this.takingOver = false;
     this.updateViewerAction();
   }
 
   private updateViewerAction(): void {
-    const localPause = !this.viewer?.active && this.element.classList.contains('-paused');
-    const remotePause = this.viewer?.active && this.element.classList.contains('-disconnected') &&
+    const localPause =
+      !this.viewer?.active && this.element.classList.contains("-paused");
+    const remotePause =
+      this.viewer?.active &&
+      this.element.classList.contains("-disconnected") &&
       (this.browserViewer || this.viewerMoved);
     if ((!localPause && !remotePause) || this.exited) {
-      this.resumeButton?.remove(); this.resumeButton = undefined;
+      this.resumeButton?.remove();
+      this.resumeButton = undefined;
       return;
     }
     if (!this.resumeButton) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'terminal-resume';
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "terminal-resume";
       // Register directly: the button is frequently remounted and has the
       // same lifetime as its listener, not the terminal's listener registry.
-      button.addEventListener('click', () => {
+      button.addEventListener("click", () => {
         if (!this.workspaceAvailable || this.ready || this.takingOver) return;
         if (!this.viewer?.active) {
           this.viewerMoved = false;
@@ -1162,15 +1034,25 @@ class WebTerminal {
         }
         this.focus();
       });
-      this.element.append(button); this.resumeButton = button;
+      this.element.append(button);
+      this.resumeButton = button;
     }
-    const remoteLabel = this.takingOver ? 'Connecting…' : this.browserViewer ? 'Take over here' : 'Reconnect here';
-    const text = localPause ? 'Active in another tab · Resume here' : remoteLabel;
-    if (this.resumeButton.textContent !== text) this.resumeButton.textContent = text;
-    const label = localPause ? 'Resume terminal in this tab' : remoteLabel;
-    if (this.resumeButton.getAttribute('aria-label') !== label) this.resumeButton.setAttribute('aria-label', label);
+    const remoteLabel = this.takingOver
+      ? "Connecting…"
+      : this.browserViewer
+        ? "Take over here"
+        : "Reconnect here";
+    const text = localPause
+      ? "Active in another tab · Resume here"
+      : remoteLabel;
+    if (this.resumeButton.textContent !== text)
+      this.resumeButton.textContent = text;
+    const label = localPause ? "Resume terminal in this tab" : remoteLabel;
+    if (this.resumeButton.getAttribute("aria-label") !== label)
+      this.resumeButton.setAttribute("aria-label", label);
     const disabled = !this.workspaceAvailable || this.takingOver;
-    if (this.resumeButton.disabled !== disabled) this.resumeButton.disabled = disabled;
+    if (this.resumeButton.disabled !== disabled)
+      this.resumeButton.disabled = disabled;
   }
 
   /** History and live bytes share the same cursor. Only live output may generate input. */
@@ -1179,6 +1061,7 @@ class WebTerminal {
     if (data instanceof ArrayBuffer) {
       if (this.streamOffset === undefined) return;
       const bytes = new Uint8Array(data);
+      if (this.liveStream) this.scanOsc52(bytes);
       const epoch = this.streamEpoch;
       try {
         this.terminal.write(bytes, () => {
@@ -1198,23 +1081,80 @@ class WebTerminal {
     const [kind, payload] = JSON.parse(data) as [string, unknown];
     switch (kind) {
       case "stream": {
-        const stream = payload as { offset: number; reset: boolean; alternate_screen?: boolean; mouse_modes?: number[] };
+        const stream = payload as {
+          offset: number;
+          reset: boolean;
+          cols?: number;
+          rows?: number;
+          alternate_screen?: boolean;
+          mouse_modes?: number[];
+          set_modes?: number[];
+          reset_modes?: number[];
+        };
         this.streamEpoch++;
         this.ready = false;
-        if (stream.reset && this.streamOffset !== undefined)
-          this.terminal.reset();
-        this.streamOffset = stream.offset;
-        // Seed the alternate buffer and mouse reporting before truncated
-        // replay. Don't count these synthetic bytes or interrupt a partial
-        // sequence between retained and live bytes.
+        this.liveStream = false;
+        this.resetOsc52();
         if (stream.reset) {
-          const modes = [...(stream.mouse_modes ?? [])];
-          if (stream.alternate_screen) modes.unshift(1049);
-          if (modes.length) this.terminal.write(`\x1b[?${modes.join(";")}h`);
+          if (
+            stream.cols &&
+            stream.rows &&
+            this.isValidSize(stream.cols, stream.rows)
+          ) {
+            if (
+              stream.cols !== this.terminal.cols ||
+              stream.rows !== this.terminal.rows
+            ) {
+              this.terminal.resize(stream.cols, stream.rows);
+            }
+          } else {
+            this.fit();
+          }
+          if (this.streamOffset !== undefined) this.terminal.reset();
+        }
+        this.streamOffset = stream.offset;
+        // Seed the alternate buffer and DEC modes before truncated replay.
+        // Don't count these synthetic bytes or interrupt a partial sequence
+        // between retained and live bytes.
+        if (stream.reset) {
+          const setModes = [
+            ...new Set([
+              ...(stream.alternate_screen ? [1049] : []),
+              ...(stream.mouse_modes ?? []),
+              ...(stream.set_modes ?? []),
+            ]),
+          ];
+          if (setModes.length) {
+            this.terminal.write(`\x1b[?${setModes.join(";")}h`);
+          }
+          const resetModes = stream.reset_modes ?? [];
+          if (resetModes.length) {
+            this.terminal.write(`\x1b[?${resetModes.join(";")}l`);
+          }
+        }
+        break;
+      }
+      case "screen": {
+        if (typeof payload === "string" && payload.length > 0) {
+          const binary = atob(payload);
+          const snapshot = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i++) {
+            snapshot[i] = binary.charCodeAt(i);
+          }
+          // Clear rows with EL 2 rather than ED 2 so Kitty image uploads and
+          // placements from replay stay intact while stale text is wiped.
+          let clearRows = "\x1b[?2026l\x1b[0m";
+          for (let row = 1; row <= this.terminal.rows; row++) {
+            clearRows += `\x1b[${row};1H\x1b[2K`;
+          }
+          clearRows += "\x1b[H";
+          this.terminal.write(clearRows);
+          this.terminal.write(snapshot);
         }
         break;
       }
       case "ready": {
+        this.liveStream = true;
         const epoch = this.streamEpoch;
         this.terminal.write("", () => {
           if (
@@ -1225,13 +1165,15 @@ class WebTerminal {
           )
             return;
           this.clearReadyDeadline();
+          if (!document.hidden) this.terminal.resume();
           this.fit();
           this.ready = true;
           this.takingOver = false;
           this.reconnectAttempts = 0;
           this.element.classList.add("-connected");
           this.element.classList.remove("-disconnected", "-paused");
-          this.resumeButton?.remove(); this.resumeButton = undefined;
+          this.resumeButton?.remove();
+          this.resumeButton = undefined;
           if (!document.hidden) this.startHeartbeatWatchdog();
           this.sendTheme();
           this.sendSize();
@@ -1245,6 +1187,8 @@ class WebTerminal {
         break;
       case "exit":
         this.ready = false;
+        this.liveStream = false;
+        this.resetOsc52();
         this.exited = true;
         this.updateViewerAction();
         this.clearReadyDeadline();
@@ -1257,6 +1201,8 @@ class WebTerminal {
   private failStream(): void {
     if (this.disposed) return;
     this.ready = false;
+    this.liveStream = false;
+    this.resetOsc52();
     this.connectPending = false;
     this.takingOver = false;
     this.streamEpoch++;
@@ -1289,7 +1235,10 @@ class WebTerminal {
   }
 
   private updateInputPosition(): void {
-    if (this.mobileKeyboard) { this.mobileKeyboard.updatePosition(); return; }
+    if (this.mobileKeyboard) {
+      this.mobileKeyboard.updatePosition();
+      return;
+    }
     const input = this.terminal.textarea;
     if (!input || this.composing || this.disposed) return;
     const anchor = this.cursorAnchor();
@@ -1300,6 +1249,7 @@ class WebTerminal {
     input.style.width = "1px";
     input.style.zIndex = "0";
     input.style.pointerEvents = "none";
+    input.style.clipPath = "inset(50%)";
     input.style.left = `${Math.max(0, Math.min(rect.width - 2, anchor.left - rect.left))}px`;
     input.style.top = `${Math.max(0, Math.min(rect.height - anchor.height, anchor.top - rect.top))}px`;
     input.style.height = `${anchor.height}px`;
@@ -1307,42 +1257,260 @@ class WebTerminal {
   }
 
   private prepareNativeCopy(): void {
-    const text = this.terminal.getSelection();
+    const text = this.copyStagedText || this.terminal.getSelection();
     const input = this.terminal.textarea;
     if (!text || !input) return;
     input.value = text;
     this.copyStaged = true;
+    this.copyStagedText = text;
     input.focus({ preventScroll: true });
     input.select();
+  }
+
+  private copyViaExecCommand(text: string): boolean {
+    if (!text) return false;
+    this.copyStagedText = text;
+    if (this.mobileKeyboard) {
+      this.mobileKeyboard.stageCopy(text);
+      this.mobileKeyboard.prepareCopy();
+      const copied = document.execCommand("copy");
+      this.mobileKeyboard.stageCopy(text);
+      return copied;
+    }
+    this.internalCopyInFlight = true;
+    try {
+      this.prepareNativeCopy();
+      return document.execCommand("copy");
+    } finally {
+      this.internalCopyInFlight = false;
+      this.copyStagedText = text;
+    }
+  }
+
+  private writeClipboard(text: string): void {
+    if (this.disposed || document.hidden) return;
+    // Run synchronous execCommand first while inside a trusted mouse/key
+    // gesture so iframes, Safari, and multi-window browsers copy immediately;
+    // fall through to the Async Clipboard API for WebSocket OSC 52 writes.
+    if (text && this.copyViaExecCommand(text)) return;
+    const clipboard = navigator.clipboard;
+    if (clipboard?.write && typeof ClipboardItem !== "undefined") {
+      try {
+        const item = new ClipboardItem({
+          "text/plain": new Blob([text], { type: "text/plain" }),
+        });
+        void clipboard.write([item]).catch(() => {
+          if (clipboard.writeText) {
+            void clipboard.writeText(text).catch(() => undefined);
+          }
+        });
+        return;
+      } catch {
+        // Fall through to writeText.
+      }
+    }
+    if (clipboard?.writeText) {
+      void clipboard.writeText(text).catch(() => undefined);
+    }
+  }
+
+  private resetOsc52(): void {
+    this.osc52State = 0;
+    this.osc52TargetBytes = 0;
+    this.osc52Buffer.length = 0;
+  }
+
+  private finishOsc52(): void {
+    const buf = this.osc52Buffer.slice();
+    this.resetOsc52();
+    if (buf.length === 1 && buf[0] === 0x3f) {
+      // Never answer OSC 52 "?" clipboard read queries.
+      return;
+    }
+    if (buf.length === 0) {
+      this.copyStagedText = "";
+      this.mobileKeyboard?.stageCopy("");
+      this.writeClipboard("");
+      return;
+    }
+    try {
+      let encoded = "";
+      const chunkSize = 8192;
+      for (let i = 0; i < buf.length; i += chunkSize) {
+        encoded += String.fromCharCode(...buf.slice(i, i + chunkSize));
+      }
+      const raw = atob(encoded);
+      const decoded = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) decoded[i] = raw.charCodeAt(i);
+      const text = new TextDecoder("utf-8", { fatal: false }).decode(decoded);
+      if (text) {
+        this.copyStagedText = text;
+        this.mobileKeyboard?.stageCopy(text);
+        this.writeClipboard(text);
+      }
+    } catch {
+      // Ignore malformed base64 OSC 52 payloads.
+    }
+  }
+
+  /** Streaming zero-allocation-fast-path scanner for live OSC 52 clipboard writes. */
+  private scanOsc52(bytes: Uint8Array): void {
+    const len = bytes.length;
+    let i = 0;
+    while (i < len) {
+      if (this.osc52State === 0) {
+        const esc = bytes.indexOf(0x1b, i);
+        if (esc === -1) return;
+        if (esc + 4 < len) {
+          if (
+            bytes[esc + 1] === 0x5d &&
+            bytes[esc + 2] === 0x35 &&
+            bytes[esc + 3] === 0x32 &&
+            bytes[esc + 4] === 0x3b
+          ) {
+            this.osc52State = 5;
+            this.osc52TargetBytes = 0;
+            this.osc52Buffer.length = 0;
+            i = esc + 5;
+            continue;
+          }
+          i = esc + 1;
+          continue;
+        }
+        this.osc52State = 1;
+        i = esc + 1;
+        continue;
+      }
+      const b = bytes[i++];
+      switch (this.osc52State) {
+        case 1:
+          this.osc52State = b === 0x5d ? 2 : b === 0x1b ? 1 : 0;
+          break;
+        case 2:
+          this.osc52State = b === 0x35 ? 3 : b === 0x1b ? 1 : 0;
+          break;
+        case 3:
+          this.osc52State = b === 0x32 ? 4 : b === 0x1b ? 1 : 0;
+          break;
+        case 4:
+          if (b === 0x3b) {
+            this.osc52State = 5;
+            this.osc52TargetBytes = 0;
+            this.osc52Buffer.length = 0;
+          } else {
+            this.osc52State = b === 0x1b ? 1 : 0;
+          }
+          break;
+        case 5:
+          if (b === 0x3b) {
+            this.osc52State = 6;
+          } else if (
+            b === 0x07 ||
+            b === 0x9c ||
+            b === 0x18 ||
+            b === 0x1a ||
+            ++this.osc52TargetBytes > 16
+          ) {
+            this.resetOsc52();
+          } else if (b === 0x1b) {
+            this.osc52State = 1;
+          }
+          break;
+        case 6:
+          if (b === 0x07 || b === 0x9c) {
+            this.finishOsc52();
+          } else if (b === 0x1b) {
+            this.osc52State = 7;
+          } else if (b === 0x18 || b === 0x1a) {
+            this.resetOsc52();
+          } else if (b !== 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) {
+            if (this.osc52Buffer.length < MAX_OSC52_BASE64_BYTES) {
+              this.osc52Buffer.push(b);
+            } else {
+              this.osc52Buffer.length = 0;
+              this.osc52State = 8;
+            }
+          }
+          break;
+        case 7:
+          if (b === 0x5c) {
+            this.finishOsc52();
+          } else {
+            this.resetOsc52();
+            if (b === 0x5d) this.osc52State = 2;
+            else if (b === 0x1b) this.osc52State = 1;
+          }
+          break;
+        case 8:
+          if (b === 0x07 || b === 0x9c || b === 0x18 || b === 0x1a) {
+            this.resetOsc52();
+          } else if (b === 0x1b) {
+            this.osc52State = 9;
+          }
+          break;
+        case 9:
+          if (b === 0x5c) this.resetOsc52();
+          else if (b !== 0x1b) {
+            this.resetOsc52();
+            if (b === 0x5d) this.osc52State = 2;
+          }
+          break;
+      }
+    }
+  }
+
+  private canUpload(): boolean {
+    if (!this.uploadHandler) return false;
+    return this.canUploadHandler ? this.canUploadHandler() : true;
   }
 
   search(
     text: string,
     older?: boolean,
     onResults?: (result: SearchResults) => void,
-    options:SearchOptions={},
+    options: SearchOptions = {},
   ): boolean {
     if (this.disposed) return false;
     this.searchListener = onResults;
     return older === undefined
-      ? this.searchAddon.refresh(text,options)
+      ? this.searchAddon.refresh(text, options)
       : older
-        ? this.searchAddon.findNext(text,options)
-        : this.searchAddon.findPrevious(text,options);
+        ? this.searchAddon.findNext(text, options)
+        : this.searchAddon.findPrevious(text, options);
   }
 
-  async uploadFile(file:File):Promise<void> {
-    if(!this.uploadHandler)throw new Error('Uploads are not configured.');
-    if(file.size>16*1024*1024)throw new Error('File exceeds 16 MiB.');
-    const path=await this.uploadHandler(file);
-    if(!this.disposed && this.ready)this.terminal.paste("'"+path.replaceAll("'","'\\''")+"' ");
+  async uploadFile(file: File): Promise<void> {
+    if (!this.uploadHandler) throw new Error("Uploads are not configured.");
+    if (file.size > 16 * 1024 * 1024) throw new Error("File exceeds 16 MiB.");
+    const path = await this.uploadHandler(file);
+    if (!this.disposed && this.ready)
+      this.terminal.paste("'" + path.replaceAll("'", "'\\''") + "' ");
   }
-  private uploadFiles(files:File[]):void {
-    if(files.length>8){this.element.dispatchEvent(new CustomEvent('upload-error',{detail:'Paste at most eight files.',bubbles:true}));return;}
-    void (async()=>{for(const file of files)await this.uploadFile(file)})().catch(error=>this.element.dispatchEvent(new CustomEvent('upload-error',{detail:String(error),bubbles:true})));
+  private uploadFiles(files: File[]): void {
+    if (files.length > 8) {
+      this.element.dispatchEvent(
+        new CustomEvent("upload-error", {
+          detail: "Paste at most eight files.",
+          bubbles: true,
+        }),
+      );
+      return;
+    }
+    void (async () => {
+      for (const file of files) await this.uploadFile(file);
+    })().catch((error) =>
+      this.element.dispatchEvent(
+        new CustomEvent("upload-error", {
+          detail: String(error),
+          bubbles: true,
+        }),
+      ),
+    );
   }
 
-  navigatePrompt(older=true):boolean {return !this.disposed&&this.terminal.scrollToPrompt(older);}
+  navigatePrompt(older = true): boolean {
+    return !this.disposed && this.terminal.scrollToPrompt(older);
+  }
 
   clearSearch(): void {
     this.searchListener = undefined;
@@ -1351,15 +1519,24 @@ class WebTerminal {
 
   private sendSize(): void {
     const { cols, rows } = this.terminal;
-    if (this.isValidSize(cols, rows)) this.send(["resize", {
-      width: cols, height: rows, cell_width: Math.round(this.terminal.renderer?.charWidth ?? 0),
-      cell_height: Math.round(this.terminal.renderer?.charHeight ?? 0),
-    }]);
+    if (this.isValidSize(cols, rows))
+      this.send([
+        "resize",
+        {
+          width: cols,
+          height: rows,
+          cell_width: Math.round(this.terminal.renderer?.charWidth ?? 0),
+          cell_height: Math.round(this.terminal.renderer?.charHeight ?? 0),
+        },
+      ]);
   }
 
   private checkHeartbeat(): void {
     if (!this.ready || this.socket?.readyState !== WebSocket.OPEN) return;
-    if (Date.now() - Math.max(this.lastMessageAt, this.lastPongAt) > this.stallTimeoutMs) {
+    if (
+      Date.now() - Math.max(this.lastMessageAt, this.lastPongAt) >
+      this.stallTimeoutMs
+    ) {
       this.dropSocket(this.socket);
       return;
     }
@@ -1368,7 +1545,10 @@ class WebTerminal {
 
   private startHeartbeatWatchdog(): void {
     this.stopHeartbeatWatchdog();
-    this.heartbeatTimer = window.setInterval(() => this.checkHeartbeat(), this.heartbeatIntervalMs);
+    this.heartbeatTimer = window.setInterval(
+      () => this.checkHeartbeat(),
+      this.heartbeatIntervalMs,
+    );
   }
 
   private stopHeartbeatWatchdog(): void {
@@ -1404,7 +1584,12 @@ class WebTerminal {
 
   /** Queue stdin data for batched sending */
   private sendStdin(data: string): void {
-    if (!this.workspaceAvailable || !data || !this.ready || this.socket?.readyState !== WebSocket.OPEN) {
+    if (
+      !this.workspaceAvailable ||
+      !data ||
+      !this.ready ||
+      this.socket?.readyState !== WebSocket.OPEN
+    ) {
       return;
     }
 
@@ -1441,7 +1626,7 @@ class WebTerminal {
     this.pendingStdin = "";
     // Bound JSON messages below the server's 64 KiB read limit, including
     // worst-case escaping, without splitting UTF-16 surrogate pairs.
-    for (let start = 0; start < chunk.length; ) {
+    for (let start = 0; start < chunk.length;) {
       let end = Math.min(start + STDIN_BATCH_MAX_CHARS, chunk.length);
       const last = chunk.charCodeAt(end - 1);
       if (end < chunk.length && last >= 0xd800 && last <= 0xdbff) end--;
@@ -1452,7 +1637,8 @@ class WebTerminal {
 
   /** Send message to server with queueing support */
   private send(message: [string, unknown]): void {
-    if (!this.ready || (!this.workspaceAvailable && message[0] !== "ping")) return;
+    if (!this.ready || (!this.workspaceAvailable && message[0] !== "ping"))
+      return;
     // Preserve ordering: flush any pending stdin before non-stdin messages (resize/ping/etc).
     if (message[0] !== "stdin" && this.pendingStdin) {
       this.flushStdin();
@@ -1501,7 +1687,8 @@ class WebTerminal {
     if (!this.canConnect() || this.reconnectTimer !== undefined) return;
     const attempt = this.reconnectAttempts++;
     const cap = 1000 * 2 ** Math.min(attempt, 3);
-    const delay = attempt === 0 ? cap : Math.round(cap * (0.75 + Math.random() * 0.25));
+    const delay =
+      attempt === 0 ? cap : Math.round(cap * (0.75 + Math.random() * 0.25));
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = undefined;
       this.connect();
@@ -1510,7 +1697,8 @@ class WebTerminal {
 
   /** Clean up resources */
   dispose(): void {
-    this.viewer?.dispose(); this.resumeButton?.remove();
+    this.viewer?.dispose();
+    this.resumeButton?.remove();
     this.disposed = true;
     this.streamEpoch++;
     this.searchListener = undefined;
@@ -1571,7 +1759,8 @@ class WebTerminal {
   setTheme(theme: ITheme): void {
     // Use the Terminal's options proxy so handleOptionChange fires,
     // which updates the renderer theme AND triggers a re-render.
-    (this.terminal as unknown as { options: { theme: ITheme } }).options.theme = theme;
+    (this.terminal as unknown as { options: { theme: ITheme } }).options.theme =
+      theme;
     this.browserTheme = theme;
     this.sendTheme();
   }
@@ -1579,16 +1768,39 @@ class WebTerminal {
   private sendTheme(): void {
     const theme = this.browserTheme;
     if (!theme || !this.ready) return;
-    const palette = [theme.black, theme.red, theme.green, theme.yellow, theme.blue, theme.magenta,
-      theme.cyan, theme.white, theme.brightBlack, theme.brightRed, theme.brightGreen,
-      theme.brightYellow, theme.brightBlue, theme.brightMagenta, theme.brightCyan, theme.brightWhite];
-    if (!theme.foreground || !theme.background || palette.some(color => !color)) return;
-    this.send(["theme", { foreground: theme.foreground, background: theme.background, palette }]);
+    const palette = [
+      theme.black,
+      theme.red,
+      theme.green,
+      theme.yellow,
+      theme.blue,
+      theme.magenta,
+      theme.cyan,
+      theme.white,
+      theme.brightBlack,
+      theme.brightRed,
+      theme.brightGreen,
+      theme.brightYellow,
+      theme.brightBlue,
+      theme.brightMagenta,
+      theme.brightCyan,
+      theme.brightWhite,
+    ];
+    if (
+      !theme.foreground ||
+      !theme.background ||
+      palette.some((color) => !color)
+    )
+      return;
+    this.send([
+      "theme",
+      { foreground: theme.foreground, background: theme.background, palette },
+    ]);
   }
 
-  /** Get a named theme from the built-in themes */
+  /** Get a named theme from the enforced Kintsugi palette set */
   static getTheme(name: string): ITheme | undefined {
-    return THEMES[name.toLowerCase()];
+    return getWorkspaceTheme(name)?.terminal;
   }
 }
 
@@ -1608,12 +1820,15 @@ setInterval(() => {
 
 /** Initialize all terminal containers on page load */
 async function initTerminals(): Promise<void> {
-  const containers = document.querySelectorAll<HTMLElement>(".webterm-terminal");
+  const containers =
+    document.querySelectorAll<HTMLElement>(".webterm-terminal");
 
   for (const el of containers) {
     const wsUrl = el.dataset.sessionWebsocketUrl;
     if (!wsUrl) {
-      console.error("[webterm] Missing data-session-websocket-url on terminal container");
+      console.error(
+        "[webterm] Missing data-session-websocket-url on terminal container",
+      );
       continue;
     }
 
@@ -1629,9 +1844,11 @@ async function initTerminals(): Promise<void> {
 
 // Auto-initialize on DOM ready
 if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", () => initTerminals());
+  document.addEventListener("DOMContentLoaded", () => {
+    void initTerminals();
+  });
 } else {
-  initTerminals();
+  void initTerminals();
 }
 
 // Export for potential external use

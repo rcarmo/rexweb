@@ -30,7 +30,7 @@ func TestDefaultTerminalColorReplies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const expected = "\x1b]10;rgb:e2e2/e2e2/e7e7\a\x1b]11;rgb:2828/2828/2c2c\a\x1b]4;1;rgb:cccc/0000/0000\a\x1b[?62;22c"
+	const expected = "\x1b]10;rgb:8b8b/9494/9e9e\a\x1b]11;rgb:0d0d/1111/1717\a\x1b]4;1;rgb:f8f8/5151/4949\a\x1b[?62;22c"
 	if string(response) != expected {
 		t.Fatalf("unexpected default replies: %q", response)
 	}

@@ -18,7 +18,7 @@ rexweb is independent of Superlogical Rex and does not bundle its executable.
 
 I find Go quicker to work in. The `rust` branch is a port and may differ.
 
-To build from source, install Go 1.26 or later, Bun, Git and make:
+To build from source, install Go 1.26 or later, Bun 1.5 or later, Git and make:
 
 ```sh
 make install-dev
@@ -44,8 +44,10 @@ cannot disconnect a native Rex viewer.
 
 ## Pane layout
 
-- Use **Move Pane to Tab…** or **Move Pane to New Tab** in the command palette.
-  A direct move puts the pane to the right of the destination's focused pane.
+- Click **Move pane to tab** in a pane's header, or use **Move Pane to Tab…**
+  and **Move Pane to New Tab** in the command palette. Pick an existing tab to
+  place the pane to the right of that tab's focused pane, or type a name to
+  promote the pane into a new tab.
 - Use **Move Pane Left/Right/Up/Down** to swap with a neighbour. On Mac, use
   **Shift–Option–Command–arrow**.
 - Drag a pane header to a highlighted split edge, onto another tab, or between
@@ -72,6 +74,15 @@ Alt-drag selects a rectangle. Shift or Alt lets you select text in programs that
 use the mouse. Copy uses the current selection. Paste sanitises text and supports
 bracketed paste. On mobile, one keyboard follows the focused pane's cursor, even
 when Safari moves or resizes the visible area. Pinch zoom stays available.
+
+## Themes
+
+The toolbar theme button and command palette enforce six dark/light pairs from
+`rcarmo/kintsugi`: GitHub Dark and GitHub Light (the automatic system default),
+Monokai Pro and Alucard, Solarized Dark and Solarized Light, Nord and Nord
+Light, Catppuccin Mocha and Catppuccin Latte, and Cappuccino and Crema. Theme
+changes update the workspace chrome, Ghostty renderer and server VT colour
+replies (`OSC 10`, `OSC 11`, `OSC 4`) without restarting shells.
 
 ## Optional rendering modes
 

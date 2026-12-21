@@ -1,4 +1,4 @@
-.PHONY: install-dev typecheck build build-web build-go test check race smoke browser-smoke prefix-browser input-browser cross-browser vt-callbacks release demo-video clean
+.PHONY: install-dev fmt fmt-check lint typecheck build build-web build-go test check race smoke browser-smoke prefix-browser input-browser cross-browser vt-callbacks release demo-video clean
 .DEFAULT_GOAL := build
 
 VERSION ?= $(shell cat VERSION)
@@ -9,6 +9,21 @@ install-dev:
 
 vt-callbacks:
 	bun scripts/build-vt-callbacks.ts
+
+fmt:
+	gofmt -w .
+	cd web && bun run fmt
+	bun fmt --no-script scripts tests
+
+fmt-check:
+	test -z "$$(gofmt -l .)"
+	cd web && bun run fmt:check
+	bun fmt --no-script --check scripts tests
+
+lint:
+	go vet ./...
+	cd web && bun run lint
+	bun lint --no-script --quiet scripts tests
 
 typecheck:
 	cd web && bun run typecheck
@@ -25,8 +40,7 @@ test: build-web
 	go test ./...
 	cd web && bun test
 
-check: build-web
-	go vet ./...
+check: fmt-check lint
 	$(MAKE) test
 
 race: build-web

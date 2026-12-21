@@ -5,3 +5,7 @@ prefer-offline = true
 [build]
 # Target modern browsers
 target = "browser"
+
+[fmt]
+
+[lint]

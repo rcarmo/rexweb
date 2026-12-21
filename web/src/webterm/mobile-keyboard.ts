@@ -1,11 +1,11 @@
-import { inputFrame, visibleFrame } from "../viewport";
+import { inputFrame, visibleFrame, workspaceFrame } from "../viewport";
 
 /** One mobile input and toolbar per document, routed to the active terminal. */
 /** Detect if running on a mobile/touch device */
 export function isMobileDevice(): boolean {
   return (
     /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
-      navigator.userAgent
+      navigator.userAgent,
     ) ||
     ("ontouchstart" in window && navigator.maxTouchPoints > 0)
   );
@@ -29,7 +29,7 @@ const SHIFT_KEY_MAP: Record<string, string> = {
   "]": "}",
   "\\": "|",
   ";": ":",
-  "'": "\"",
+  "'": '"',
   ",": "<",
   ".": ">",
   "/": "?",
@@ -119,7 +119,7 @@ function applyModifiers(
   useShift: boolean,
   useCtrl: boolean,
   useAlt: boolean,
-  useFn: boolean
+  useFn: boolean,
 ): string {
   if (text.length !== 1) {
     return text;
@@ -143,7 +143,6 @@ function applyModifiers(
   return useAlt ? applyAltModifier(text) : text;
 }
 
-
 type Anchor = { left: number; top: number; height: number };
 type Target = {
   element: HTMLElement;
@@ -151,16 +150,32 @@ type Target = {
   paste: (text: string) => void;
   anchor: () => Anchor;
   selection: () => string;
-  copy: () => boolean;
-  upload: (files:File[])=>void;
+  clearSelection: () => void;
+  canUpload: () => boolean;
+  upload: (files: File[]) => void;
 };
 export type KeyboardBinding = {
   focus(): void;
   updatePosition(): void;
   prepareCopy(): void;
+  stageCopy(text: string): void;
   dispose(): void;
 };
 let shared: MobileKeyboard | undefined;
+
+export function shouldUploadClipboard(
+  data: DataTransfer | null | undefined,
+  canUpload: boolean,
+): File[] {
+  const files = Array.from(data?.files ?? []);
+  if (!files.length) return [];
+  const text = data?.getData("text/plain") ?? "";
+  if (!text) return files;
+  if (!canUpload) return [];
+  const types = data?.types ?? [];
+  if (types.includes("text/html") || types.includes("text/rtf")) return [];
+  return files;
+}
 
 export function bindMobileKeyboard(
   element: HTMLElement,
@@ -168,11 +183,21 @@ export function bindMobileKeyboard(
   paste: (text: string) => void,
   anchor: () => Anchor,
   selection: () => string,
-  copy: () => boolean,
-  upload: (files:File[])=>void,
+  clearSelection: () => void,
+  canUpload: () => boolean,
+  upload: (files: File[]) => void,
 ): KeyboardBinding {
   shared ??= new MobileKeyboard();
-  return shared.bind({ element, send, paste, anchor, selection, copy, upload });
+  return shared.bind({
+    element,
+    send,
+    paste,
+    anchor,
+    selection,
+    clearSelection,
+    canUpload,
+    upload,
+  });
 }
 
 class MobileKeyboard {
@@ -185,6 +210,9 @@ class MobileKeyboard {
   private mobileInput: HTMLTextAreaElement | null = null;
   private mobileKeybar: HTMLElement | null = null;
   private mobileKeybarStyle: HTMLStyleElement | null = null;
+  private keybarRight = 8;
+  private keybarBottom = 80;
+  private copyText = "";
   private ctrlActive = false;
   private altActive = false;
   private shiftActive = false;
@@ -228,6 +256,7 @@ class MobileKeyboard {
         this.composing = false;
         this.lastPaste = this.lastComposition = undefined;
         if (this.mobileInput) this.mobileInput.value = "";
+        this.copyText = "";
       }
       this.active = target;
       this.position();
@@ -244,6 +273,9 @@ class MobileKeyboard {
         focus();
         this.prepareCopy();
       },
+      stageCopy: (text: string) => {
+        if (this.active === target) this.copyText = text;
+      },
       dispose: () => {
         if (!this.targets.delete(target)) return;
         target.element.removeEventListener("touchend", focus);
@@ -256,7 +288,8 @@ class MobileKeyboard {
           if (this.mobileInput) this.mobileInput.value = "";
         }
         if (!this.targets.size) {
-          if (this.positionFrame !== undefined) window.cancelAnimationFrame(this.positionFrame);
+          if (this.positionFrame !== undefined)
+            window.cancelAnimationFrame(this.positionFrame);
           this.positionFrame = undefined;
           for (const { target, type, handler, options } of this.boundHandlers)
             target.removeEventListener(type, handler, options);
@@ -278,6 +311,7 @@ class MobileKeyboard {
   }
 
   private position(): void {
+    this.positionKeybar();
     if (!this.active || !this.mobileInput || !this.active.element.isConnected)
       return;
     const anchor = this.active.anchor();
@@ -287,22 +321,58 @@ class MobileKeyboard {
       !Number.isFinite(anchor.height)
     )
       return;
-    const bounds = inputFrame(anchor, visibleFrame(window.innerWidth, window.innerHeight, window.visualViewport));
+    const bounds = inputFrame(
+      anchor,
+      visibleFrame(
+        window.innerWidth,
+        window.innerHeight,
+        window.visualViewport,
+      ),
+    );
     if (!bounds) return;
     this.mobileInput.style.left = `${bounds.left}px`;
     this.mobileInput.style.top = `${bounds.top}px`;
     this.mobileInput.style.height = `${bounds.height}px`;
   }
 
+  private positionKeybar(): void {
+    const keybar = this.mobileKeybar;
+    if (!keybar || !keybar.isConnected) return;
+    const frame = workspaceFrame(
+      window.innerWidth,
+      window.innerHeight,
+      window.visualViewport,
+    );
+    const rect = keybar.getBoundingClientRect();
+    const width = rect.width || 240;
+    const height = rect.height || 76;
+    const margin = 4;
+    const maxRight = Math.max(margin, frame.width - width - margin);
+    const maxBottom = Math.max(margin, frame.height - height - margin);
+    const clampedRight = Math.max(margin, Math.min(maxRight, this.keybarRight));
+    const clampedBottom = Math.max(
+      margin,
+      Math.min(maxBottom, this.keybarBottom),
+    );
+    this.keybarRight = clampedRight;
+    this.keybarBottom = clampedBottom;
+    const left = frame.left + frame.width - width - clampedRight;
+    const top = frame.top + frame.height - height - clampedBottom;
+    keybar.style.left = `${Math.round(left)}px`;
+    keybar.style.top = `${Math.round(top)}px`;
+  }
+
   private prepareCopy(): void {
-    const text = this.active?.selection();
+    const text = this.copyText || this.active?.selection();
     if (!text || !this.mobileInput) return;
     this.mobileInput.value = text;
+    this.copyText = text;
     this.focusMobileInput();
     this.mobileInput.select();
   }
 
   private sendStdin(text: string): void {
+    this.copyText = "";
     this.active?.send(text);
   }
   private addTrackedListener(
@@ -349,6 +419,8 @@ class MobileKeyboard {
       margin: 0;
       overflow: hidden;
       caret-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
       pointer-events: none;
     `;
     // Font size 16px prevents iOS auto-zoom on focus
@@ -356,12 +428,13 @@ class MobileKeyboard {
     document.body.appendChild(textarea);
     this.mobileInput = textarea;
     textarea.addEventListener("copy", (event) => {
-      const text = this.active?.selection();
+      const text = this.copyText || this.active?.selection();
       if (text && event.clipboardData) {
         event.preventDefault();
         event.stopPropagation();
         event.clipboardData.setData("text/plain", text);
         textarea.value = "";
+        this.copyText = "";
       }
     });
     textarea.addEventListener("blur", () => {
@@ -413,8 +486,17 @@ class MobileKeyboard {
     };
     textarea.addEventListener("paste", (e) => {
       if (!e.clipboardData) return;
-      const files=Array.from(e.clipboardData.files);
-      if(files.length){e.preventDefault();e.stopPropagation();this.active?.upload(files);textarea.value='';return;}
+      const files = shouldUploadClipboard(
+        e.clipboardData,
+        this.active?.canUpload() ?? false,
+      );
+      if (files.length) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.active?.upload(files);
+        textarea.value = "";
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       paste(e.clipboardData.getData("text/plain"), "paste");
@@ -486,16 +568,42 @@ class MobileKeyboard {
     // Handle special navigation keys via keydown (not covered by beforeinput)
     // Check both physical keyboard modifiers (e.ctrlKey/e.shiftKey) and mobile keybar flags
     textarea.addEventListener("keydown", (e) => {
+      const keyLower = e.key.toLowerCase();
+      const copyChord =
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        (e.code === "KeyC" || keyLower === "c");
+      if (copyChord) {
+        const selected = this.copyText || this.active?.selection();
+        if (selected) {
+          this.copyText = selected;
+          this.prepareCopy();
+          if (document.execCommand("copy")) {
+            if (e.ctrlKey && !e.shiftKey && !e.metaKey) {
+              this.active?.clearSelection();
+              this.copyText = "";
+            }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            return;
+          }
+        }
+        textarea.value = "";
+        this.copyText = "";
+        if (e.metaKey || e.shiftKey) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          return;
+        }
+      }
       if (
         (e.ctrlKey || e.metaKey) &&
-        e.key.toLowerCase() === "c" &&
-        this.active?.selection()
+        !this.ctrlActive &&
+        !e.altKey &&
+        (e.code === "KeyV" || keyLower === "v")
       ) {
-        if (this.active.copy()) {
-          e.preventDefault();
-          e.stopPropagation();
-          textarea.value = "";
-        }
+        if (!this.composing) textarea.value = "";
+        this.copyText = "";
         return;
       }
       if (!this.composing) textarea.value = "";
@@ -675,68 +783,81 @@ class MobileKeyboard {
     keybar.setAttribute("role", "toolbar");
     keybar.setAttribute("aria-label", "Terminal keyboard helper");
     keybar.innerHTML = `
-      <button class="keybar-drag" title="Drag to move">⋮⋮</button>
-      <button data-key="\\x1b" title="Escape">Esc</button>
-      <button data-modifier="ctrl" title="Ctrl modifier">Ctrl</button>
-      <button data-modifier="alt" title="Alt modifier">Alt</button>
-      <button data-modifier="fn" title="Fn modifier">Fn</button>
-      <button data-key="\\x09" title="Tab">Tab</button>
-      <button data-modifier="shift" title="Shift modifier">⇧</button>
-      <button data-key="\\x1b[A" title="Up">↑</button>
-      <button data-key="\\x1b[B" title="Down">↓</button>
-      <button data-key="\\x1b[D" title="Left">←</button>
-      <button data-key="\\x1b[C" title="Right">→</button>
-      <button data-key="\\x0d" title="Return" class="keybar-return">⏎</button>
+      <div class="keybar-drag" title="Drag to move" aria-hidden="true">⋮⋮</div>
+      <button type="button" data-key="\\x1b" title="Escape">Esc</button>
+      <button type="button" data-modifier="ctrl" title="Ctrl modifier">Ctrl</button>
+      <button type="button" data-modifier="alt" title="Alt modifier">Alt</button>
+      <button type="button" data-modifier="fn" title="Fn modifier">Fn</button>
+      <button type="button" data-key="\\x09" title="Tab">Tab</button>
+      <button type="button" data-modifier="shift" title="Shift modifier">⇧</button>
+      <button type="button" data-key="\\x1b[A" title="Up">↑</button>
+      <button type="button" data-key="\\x1b[B" title="Down">↓</button>
+      <button type="button" data-key="\\x1b[D" title="Left">←</button>
+      <button type="button" data-key="\\x1b[C" title="Right">→</button>
+      <button type="button" data-key="\\x0d" title="Return" class="keybar-return">⏎</button>
     `;
 
     // Inject styles
     const style = document.createElement("style");
     style.dataset.mobileKeyboardStyle = "";
     style.textContent = `
+      .mobile-keybar,
+      .mobile-keybar * {
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-touch-callout: none;
+      }
       .mobile-keybar {
         position: fixed;
-        bottom: 80px;
-        right: 0;
+        left: 0;
+        top: 0;
         display: grid;
         grid-template-columns: repeat(6, auto);
         gap: 4px;
         padding: 6px;
-        background: rgba(40, 40, 40, 0.95);
-        border-radius: 8px 0 0 8px;
-        box-shadow: 0 2px 10px rgba(0,0,0,0.3);
+        background: color-mix(in srgb, var(--raised, #1c2128) 94%, transparent);
+        border: 1px solid var(--line, #222a33);
+        border-radius: 10px;
+        box-shadow: 0 4px 16px rgba(0,0,0,0.22);
         z-index: 10000;
-        touch-action: none;
-        user-select: none;
-        -webkit-user-select: none;
+        cursor: grab;
+      }
+      .mobile-keybar.-dragging,
+      .mobile-keybar.-dragging * {
+        cursor: grabbing !important;
       }
       .mobile-keybar button {
         min-width: 36px;
         height: 32px;
         padding: 0 8px;
-        border: 1px solid #555;
-        border-radius: 4px;
-        background: #333;
-        color: #eee;
+        border: 1px solid var(--button-border, var(--line, #363c46));
+        border-radius: 6px;
+        background: var(--surface, #0d1117);
+        color: var(--text, #e6edf3);
         font-size: 13px;
         font-family: system-ui, sans-serif;
         cursor: pointer;
-        touch-action: manipulation;
       }
-      .mobile-keybar button:active {
-        background: #555;
+      .mobile-keybar button.-pressing {
+        background: var(--button-hover-bg, #1c2128);
+        border-color: var(--button-hover-border, var(--accent, #58a6ff));
       }
       .mobile-keybar button.active {
-        background: #0066cc;
-        border-color: #0088ff;
+        background: var(--accent-soft, #1f3a5f);
+        border-color: var(--accent, #58a6ff);
+        color: var(--accent, #58a6ff);
       }
       .mobile-keybar .keybar-drag {
-        min-width: 24px;
+        min-width: 30px;
+        height: 32px;
         padding: 0 4px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
         cursor: grab;
-        color: #888;
-      }
-      .mobile-keybar .keybar-drag:active {
-        cursor: grabbing;
+        color: var(--muted, #8b949e);
+        font-size: 14px;
       }
       .mobile-keybar .keybar-return {
         grid-column: 6;
@@ -747,70 +868,11 @@ class MobileKeyboard {
     this.mobileKeybarStyle = style;
     document.body.appendChild(keybar);
     this.mobileKeybar = keybar;
+    this.positionKeybar();
 
-    // Handle key button presses
-    keybar.querySelectorAll("button[data-key]").forEach((btn) => {
-      btn.addEventListener("pointerdown", (e) => {
-        e.preventDefault();
-        let key = (btn as HTMLElement).dataset.key || "";
-        // Unescape the key sequences
-        key = key.replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) =>
-          String.fromCharCode(parseInt(hex, 16)),
-        );
-        key = key.replace(/\\x1b/g, "\x1b");
-
-        const useShift = this.shiftActive;
-        const useCtrl = this.ctrlActive;
-        const useAlt = this.altActive;
-        const useFn = this.fnActive;
-        const useShiftForFn = useShift || this.pendingShift;
-        // Handle Shift+Tab -> Back-Tab (CSI Z)
-        if (useShift && key === "\x09") {
-          key = "\x1b[Z";
-        }
-        // Handle Ctrl+Shift+Arrow keys (CSI 1;6 X)
-        else if (
-          useCtrl &&
-          useShift &&
-          key.startsWith("\x1b[") &&
-          key.length === 3
-        ) {
-          const dir = key[2];
-          key = `\x1b[1;6${dir}`;
-        }
-        // Handle Shift+Arrow keys (CSI 1;2 X)
-        else if (useShift && key.startsWith("\x1b[") && key.length === 3) {
-          const dir = key[2]; // A, B, C, or D
-          key = `\x1b[1;2${dir}`;
-        }
-        // Handle Ctrl+Arrow keys (CSI 1;5 X)
-        else if (useCtrl && key.startsWith("\x1b[") && key.length === 3) {
-          const dir = key[2];
-          key = `\x1b[1;5${dir}`;
-        }
-        if (useFn && key.length === 1) {
-          const fnApplied = applyFnModifier(key, useShiftForFn);
-          if (fnApplied) {
-            key = fnApplied;
-          }
-        }
-        if (key.length === 1) {
-          key = applyModifiers(key, useShift, useCtrl, useAlt, useFn);
-        } else if (useAlt) {
-          key = applyAltModifier(key);
-        }
-
-        this.sendStdin(key);
-        this.deactivateModifiers();
-        this.focusMobileInput();
-      });
-    });
-
-    // Handle modifier toggles
-    keybar.querySelectorAll("button[data-modifier]").forEach((btn) => {
-      btn.addEventListener("pointerdown", (e) => {
-        e.preventDefault();
-        const modifier = (btn as HTMLElement).dataset.modifier;
+    const activateButton = (btn: HTMLButtonElement) => {
+      const modifier = btn.dataset.modifier;
+      if (modifier) {
         if (modifier === "ctrl") {
           this.ctrlActive = !this.ctrlActive;
           this.pendingCtrl = this.ctrlActive;
@@ -829,76 +891,149 @@ class MobileKeyboard {
           btn.classList.toggle("active", this.fnActive);
         }
         this.focusMobileInput();
-      });
-    });
+        return;
+      }
 
-    // Setup drag functionality
-    this.setupKeybarDrag(keybar);
+      let key = btn.dataset.key || "";
+      key = key.replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) =>
+        String.fromCharCode(parseInt(hex, 16)),
+      );
+      key = key.replace(/\\x1b/g, "\x1b");
+
+      const useShift = this.shiftActive;
+      const useCtrl = this.ctrlActive;
+      const useAlt = this.altActive;
+      const useFn = this.fnActive;
+      const useShiftForFn = useShift || this.pendingShift;
+      if (useShift && key === "\x09") {
+        key = "\x1b[Z";
+      } else if (
+        useCtrl &&
+        useShift &&
+        key.startsWith("\x1b[") &&
+        key.length === 3
+      ) {
+        key = `\x1b[1;6${key[2]}`;
+      } else if (useShift && key.startsWith("\x1b[") && key.length === 3) {
+        key = `\x1b[1;2${key[2]}`;
+      } else if (useCtrl && key.startsWith("\x1b[") && key.length === 3) {
+        key = `\x1b[1;5${key[2]}`;
+      }
+      if (useFn && key.length === 1) {
+        const fnApplied = applyFnModifier(key, useShiftForFn);
+        if (fnApplied) key = fnApplied;
+      }
+      if (key.length === 1) {
+        key = applyModifiers(key, useShift, useCtrl, useAlt, useFn);
+      } else if (useAlt) {
+        key = applyAltModifier(key);
+      }
+
+      this.sendStdin(key);
+      this.deactivateModifiers();
+      this.focusMobileInput();
+    };
+
+    this.setupKeybarInteraction(keybar, activateButton);
   }
 
-  /** Make the keybar draggable */
-  private setupKeybarDrag(keybar: HTMLElement): void {
-    const dragHandle = keybar.querySelector(".keybar-drag") as HTMLElement;
-    if (!dragHandle) return;
-
-    let isDragging = false;
+  /**
+   * Unified pointer interaction for the mobile keybar:
+   * - Grabbing `.keybar-drag` or any gap/padding drags immediately (0px slop).
+   * - Starting on a key button taps on release, or transitions smoothly into
+   *   dragging the bar once movement exceeds 6px without firing the key.
+   */
+  private setupKeybarInteraction(
+    keybar: HTMLElement,
+    activateButton: (button: HTMLButtonElement) => void,
+  ): void {
+    let activePointer: number | undefined;
+    let dragging = false;
     let startX = 0;
     let startY = 0;
-    let startRight = 0;
-    let startBottom = 0;
+    let originRight = 0;
+    let originBottom = 0;
+    let pressedButton: HTMLButtonElement | null = null;
 
-    const onTouchStart = (e: TouchEvent) => {
-      if (e.touches.length !== 1) return;
-      isDragging = true;
-      const touch = e.touches[0];
-      startX = touch.clientX;
-      startY = touch.clientY;
+    const clearGesture = () => {
+      if (pressedButton) {
+        pressedButton.classList.remove("-pressing");
+        pressedButton = null;
+      }
+      if (
+        activePointer !== undefined &&
+        keybar.hasPointerCapture(activePointer)
+      ) {
+        keybar.releasePointerCapture(activePointer);
+      }
+      activePointer = undefined;
+      dragging = false;
+      keybar.classList.remove("-dragging");
+    };
 
-      const rect = keybar.getBoundingClientRect();
-      startRight = window.innerWidth - rect.right;
-      startBottom = window.innerHeight - rect.bottom;
-
+    this.addTrackedListener(keybar, "pointerdown", ((e: PointerEvent) => {
+      const button =
+        (e.target as Element | null)?.closest<HTMLButtonElement>(
+          "button[data-key], button[data-modifier]",
+        ) ?? null;
+      if (!e.isTrusted) {
+        e.preventDefault();
+        if (button) activateButton(button);
+        return;
+      }
+      if (e.button !== 0 || activePointer !== undefined) return;
       e.preventDefault();
-    };
+      activePointer = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      originRight = this.keybarRight;
+      originBottom = this.keybarBottom;
+      pressedButton = button;
+      dragging = button === null;
+      if (dragging) keybar.classList.add("-dragging");
+      else button?.classList.add("-pressing");
+      keybar.setPointerCapture(e.pointerId);
+    }) as EventListener);
 
-    const onTouchMove = (e: TouchEvent) => {
-      if (!isDragging || e.touches.length !== 1) return;
-      const touch = e.touches[0];
-      const deltaX = startX - touch.clientX;
-      const deltaY = startY - touch.clientY;
-
-      const newRight = Math.max(
-        0,
-        Math.min(window.innerWidth - 100, startRight + deltaX),
-      );
-      const newBottom = Math.max(
-        0,
-        Math.min(window.innerHeight - 50, startBottom + deltaY),
-      );
-
-      keybar.style.right = `${newRight}px`;
-      keybar.style.bottom = `${newBottom}px`;
-
+    this.addTrackedListener(keybar, "pointermove", ((e: PointerEvent) => {
+      if (e.pointerId !== activePointer) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (!dragging) {
+        if (Math.hypot(dx, dy) < 6) return;
+        dragging = true;
+        if (pressedButton) {
+          pressedButton.classList.remove("-pressing");
+          pressedButton = null;
+        }
+        keybar.classList.add("-dragging");
+      }
       e.preventDefault();
-    };
+      this.keybarRight = originRight - dx;
+      this.keybarBottom = originBottom - dy;
+      this.positionKeybar();
+    }) as EventListener);
 
-    const onTouchEnd = () => {
-      isDragging = false;
-    };
+    this.addTrackedListener(keybar, "pointerup", ((e: PointerEvent) => {
+      if (e.pointerId !== activePointer) return;
+      e.preventDefault();
+      const targetButton = !dragging ? pressedButton : null;
+      clearGesture();
+      if (targetButton) activateButton(targetButton);
+      else this.focusMobileInput();
+    }) as EventListener);
 
-    this.addTrackedListener(
-      dragHandle,
-      "touchstart",
-      onTouchStart as EventListener,
-      { passive: false },
-    );
+    this.addTrackedListener(keybar, "pointercancel", clearGesture);
+    this.addTrackedListener(keybar, "lostpointercapture", clearGesture);
+    this.addTrackedListener(window, "blur", clearGesture);
     this.addTrackedListener(
       document,
       "touchmove",
-      onTouchMove as EventListener,
+      ((e: TouchEvent) => {
+        if (activePointer !== undefined) e.preventDefault();
+      }) as EventListener,
       { passive: false },
     );
-    this.addTrackedListener(document, "touchend", onTouchEnd as EventListener);
   }
 
   /** Deactivate all modifiers */

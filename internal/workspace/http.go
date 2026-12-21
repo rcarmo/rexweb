@@ -276,6 +276,12 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 	}
 	offset = a.Offset + int64(len(a.replay))
 	a.replay = nil
+	if len(a.screen) > 0 {
+		if writeJSON(ws, "screen", a.screen) != nil {
+			return
+		}
+		a.screen = nil
+	}
 	if a.exited {
 		sendExit(ws)
 		return

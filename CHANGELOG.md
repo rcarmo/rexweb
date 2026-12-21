@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 — 2026-12-21
+
+- Fix terminal copy and paste for mouse selection, keyboard shortcuts and OSC 52, including Pi-like full-screen apps. Plain `Ctrl+C` clears a copied selection before a later press sends an interrupt.
+- Restore complete alternate-screen redraws when returning to a tab or reconnecting without changing retained-stream offsets. Hidden cursors and large continuously repainting TUIs recover their expected state.
+- Add pane-to-tab moves from pane headers and the command palette, including promotion to a new tab and custom tab names.
+- Limit theme selection to six paired dark/light Kintsugi palettes. Terminal ANSI colours and workspace buttons, splitters, drop previews and mobile controls now use the same selected pair.
+- Fix touch dragging of the shared mobile keyboard helper. A dedicated grip moves immediately; the full bar supports threshold dragging from buttons; and its position tracks the visible viewport during Safari keyboard panning. Automated browser coverage uses Chromium, WebKit and Firefox; physical iPhone validation remains separate.
+- Standardise repository checks on Bun 1.5 with native `bun fmt`, `bun lint` and `bun check` commands.
+
 ## 0.4.2 — 2026-12-19
 
 - Synchronise the browser terminal palette with rexweb's server-side VT state. Pi and other agent TUIs now receive OSC 10/11/4 colour replies, preserving their distinct message and tool-output backgrounds after launch, theme changes and reconnect.

@@ -1,13 +1,30 @@
 import { installPaneDrag } from "./pane-drag";
 import { directions, neighbour, type Direction } from "./pane-move";
+import {
+  WORKSPACE_THEMES,
+  applyDocumentTheme,
+  getWorkspaceTheme,
+  parseThemePreference,
+  resolveWorkspaceTheme,
+  type ThemePreference,
+  type WorkspaceTheme,
+} from "./themes";
 import { WebTerminal } from "./webterm/terminal";
 import { bindWorkspaceViewport } from "./viewport";
 import { previewSplit, type Layout, type Rect } from "./layout";
-import { parseWorkspace, type Block, type Session, type View, type WorkspaceSnapshot, type WorkspaceWindow } from "./workspace-state";
+import {
+  parseWorkspace,
+  type Block,
+  type Session,
+  type View,
+  type WorkspaceSnapshot,
+  type WorkspaceWindow,
+} from "./workspace-state";
 
 bindWorkspaceViewport();
 
-const endpoint = (path: string) => new URL(path.replace(/^\//, ""), document.baseURI).href;
+const endpoint = (path: string) =>
+  new URL(path.replace(/^\//, ""), document.baseURI).href;
 
 const sessionLabel = document.querySelector<HTMLElement>("#session-label")!;
 const windows = document.querySelector<HTMLElement>("#windows")!;
@@ -16,11 +33,20 @@ const status = document.querySelector<HTMLElement>("#status")!;
 const chooser = document.querySelector<HTMLDialogElement>("#chooser")!;
 const filter = document.querySelector<HTMLInputElement>("#chooser-filter")!;
 const chooserItems = document.querySelector<HTMLElement>("#chooser-items")!;
-const actionDialog = document.querySelector<HTMLDialogElement>("#action-dialog")!;
+const actionDialog =
+  document.querySelector<HTMLDialogElement>("#action-dialog")!;
 const actionName = document.querySelector<HTMLInputElement>("#action-name")!;
 const appearance = matchMedia("(prefers-color-scheme: dark)");
 
-const panes = new Map<string, { element: HTMLElement; bell: HTMLElement; zoom: HTMLButtonElement; terminal?: WebTerminal }>();
+const panes = new Map<
+  string,
+  {
+    element: HTMLElement;
+    bell: HTMLElement;
+    zoom: HTMLButtonElement;
+    terminal?: WebTerminal;
+  }
+>();
 const baseTitle = document.title;
 const bellIcon = "🔔";
 let titleSession = "";
@@ -32,18 +58,23 @@ const pendingBells = new Map<string, number>();
 const acknowledgedBells = new Map<string, number>();
 const bellKeyPrefix = `rexweb:bell-ack:${new URL(document.baseURI).pathname}:`;
 const bellKey = (id: string) => bellKeyPrefix + id;
-const rendererChoice = new URLSearchParams(location.search).get('renderer') === 'webgpu' ? 'webgpu' : 'canvas';
-const bidiEnabled = new URLSearchParams(location.search).get('bidi') === '1';
+const rendererChoice =
+  new URLSearchParams(location.search).get("renderer") === "webgpu"
+    ? "webgpu"
+    : "canvas";
+const bidiEnabled = new URLSearchParams(location.search).get("bidi") === "1";
 function chooseBidi() {
   const url = new URL(location.href);
-  if (bidiEnabled) url.searchParams.delete('bidi'); else url.searchParams.set('bidi', '1');
-  if (sessionId) url.searchParams.set('session', sessionId);
+  if (bidiEnabled) url.searchParams.delete("bidi");
+  else url.searchParams.set("bidi", "1");
+  if (sessionId) url.searchParams.set("session", sessionId);
   location.assign(url.href);
 }
-function chooseRenderer(renderer: 'canvas' | 'webgpu') {
+function chooseRenderer(renderer: "canvas" | "webgpu") {
   const url = new URL(location.href);
-  if (renderer === 'canvas') url.searchParams.delete('renderer'); else url.searchParams.set('renderer', renderer);
-  if (sessionId) url.searchParams.set('session', sessionId);
+  if (renderer === "canvas") url.searchParams.delete("renderer");
+  else url.searchParams.set("renderer", renderer);
+  if (sessionId) url.searchParams.set("session", sessionId);
   location.assign(url.href);
 }
 let sessionId = new URLSearchParams(location.search).get("session") ?? "";
@@ -59,17 +90,64 @@ let uncertainAction = false;
 let acting = false;
 let dragging = false;
 let sessionList: Session[] = [];
-let chooserMode: "sessions" | "commands" | "move-pane" = "sessions";
-let movePicker: { block: string; session: string; window: string; revision: number } | undefined;
+let chooserMode: "sessions" | "commands" | "move-pane" | "themes" = "sessions";
+let movePicker:
+  | { block: string; session: string; window: string; revision: number }
+  | undefined;
 let pendingAction: (() => void) | undefined;
+
+const themeStorageKey = `rexweb:theme:${new URL(document.baseURI).pathname}`;
+function loadThemePreference(): ThemePreference {
+  try {
+    return parseThemePreference(localStorage.getItem(themeStorageKey));
+  } catch {
+    return "auto";
+  }
+}
+let themePreference: ThemePreference = loadThemePreference();
+let activeTheme: WorkspaceTheme = resolveWorkspaceTheme(
+  themePreference,
+  appearance.matches,
+);
+applyDocumentTheme(document, activeTheme);
+
+function syncTheme(preference = themePreference) {
+  themePreference = preference;
+  activeTheme = resolveWorkspaceTheme(themePreference, appearance.matches);
+  applyDocumentTheme(document, activeTheme);
+  const switcher = document.querySelector<HTMLButtonElement>("#theme-switcher");
+  if (switcher) {
+    const modeLabel =
+      themePreference === "auto"
+        ? `Theme: System (${activeTheme.label})`
+        : `Theme: ${activeTheme.label}`;
+    switcher.title = modeLabel;
+    switcher.setAttribute("aria-label", modeLabel);
+  }
+  for (const pane of panes.values()) {
+    pane.terminal?.setTheme(activeTheme.terminal);
+  }
+  if (chooser.open && chooserMode === "themes") renderChooser();
+}
+
+function chooseTheme(preference: ThemePreference) {
+  const validated = parseThemePreference(preference);
+  try {
+    if (validated === "auto") localStorage.removeItem(themeStorageKey);
+    else localStorage.setItem(themeStorageKey, validated);
+  } catch {
+    /* Private browsing may block storage; apply for this document lifetime. */
+  }
+  syncTheme(validated);
+}
 
 const searchBar = document.querySelector<HTMLElement>("#search-bar")!;
 const searchText = document.querySelector<HTMLInputElement>("#search-text")!;
 const searchResults =
   document.querySelector<HTMLOutputElement>("#search-results")!;
-const searchCase=document.querySelector<HTMLInputElement>('#search-case')!;
-const searchWord=document.querySelector<HTMLInputElement>('#search-word')!;
-const searchRegex=document.querySelector<HTMLInputElement>('#search-regex')!;
+const searchCase = document.querySelector<HTMLInputElement>("#search-case")!;
+const searchWord = document.querySelector<HTMLInputElement>("#search-word")!;
+const searchRegex = document.querySelector<HTMLInputElement>("#search-regex")!;
 let searchTerminal: WebTerminal | undefined;
 let searchTimer: number | undefined;
 
@@ -84,13 +162,31 @@ function runSearch(older?: boolean) {
     searchResults.textContent = "No active pane";
     return;
   }
-  target.search(searchText.value, older, (result) => {
-    if (searchBar.hidden || target !== searchTerminal) return;
-    searchResults.textContent=result.error?'Invalid expression':result.pending?'Searching…':result.resultCount?`${result.resultIndex+1} / ${result.resultCount}${result.truncated?'+':''}`:'0 matches';
-    searchResults.title=result.error??(result.truncated?'Search limit reached; results are partial.':'');
-  },{regex:searchRegex.checked,caseSensitive:searchCase.checked,wholeWord:searchWord.checked});
+  target.search(
+    searchText.value,
+    older,
+    (result) => {
+      if (searchBar.hidden || target !== searchTerminal) return;
+      searchResults.textContent = result.error
+        ? "Invalid expression"
+        : result.pending
+          ? "Searching…"
+          : result.resultCount
+            ? `${result.resultIndex + 1} / ${result.resultCount}${result.truncated ? "+" : ""}`
+            : "0 matches";
+      searchResults.title =
+        result.error ??
+        (result.truncated ? "Search limit reached; results are partial." : "");
+    },
+    {
+      regex: searchRegex.checked,
+      caseSensitive: searchCase.checked,
+      wholeWord: searchWord.checked,
+    },
+  );
 }
-for(const option of [searchCase,searchWord,searchRegex])option.addEventListener('change',()=>runSearch());
+for (const option of [searchCase, searchWord, searchRegex])
+  option.addEventListener("change", () => runSearch());
 
 function openSearch() {
   if (chooser.open || actionDialog.open) return;
@@ -134,37 +230,80 @@ searchText.addEventListener("keydown", (event) => {
   }
 });
 
-async function exportFocused(format: 'text'|'html'|'vt') {
-  const block=activeWindow?.focused_block_id;
-  if(!block)return;
+async function exportFocused(format: "text" | "html" | "vt") {
+  const block = activeWindow?.focused_block_id;
+  if (!block) return;
   try {
-    const query=new URLSearchParams({session:sessionId,block,format,trim:'true'});
-    const response=await fetch(endpoint('/api/capture?'+query));
-    if(!response.ok){const error=await response.json();throw new Error(error.message??'Capture failed');}
-    const url=URL.createObjectURL(await response.blob());
-    const link=document.createElement('a');link.href=url;link.download=`terminal.${format==='text'?'txt':format}`;link.click();
-    setTimeout(()=>URL.revokeObjectURL(url),30000);
-  }catch(error){status.textContent=String(error);}
+    const query = new URLSearchParams({
+      session: sessionId,
+      block,
+      format,
+      trim: "true",
+    });
+    const response = await fetch(endpoint(`/api/capture?${query.toString()}`));
+    if (!response.ok) {
+      const error = await response.json();
+      throw new Error(error.message ?? "Capture failed");
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `terminal.${format === "text" ? "txt" : format}`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  } catch (error) {
+    status.textContent = String(error);
+  }
 }
 
-let uploadsEnabled=false;
-const uploadInput=document.querySelector<HTMLInputElement>('#upload-file')!;
-void fetch(endpoint('/api/capabilities')).then(response=>response.json()).then(value=>{uploadsEnabled=!!value.uploads;});
-async function uploadToPane(file:File,session:string,block:string):Promise<string> {
- if (!workspaceReady || session !== sessionId) throw new Error('Workspace unavailable');
-  if(!uploadsEnabled)throw new Error('Uploads are disabled; configure -uploads with web password authentication.');
-  const body=new FormData();body.append('file',file,file.name);
-  const response=await fetch(endpoint('/api/upload?'+new URLSearchParams({session,block})),{method:'POST',body});
-  const result=await response.json();if(!response.ok)throw new Error(result.message??'Upload failed');
-  status.textContent=`Uploaded ${result.display_name||result.name}`;return result.path;
+let uploadsEnabled = false;
+const uploadInput = document.querySelector<HTMLInputElement>("#upload-file")!;
+void fetch(endpoint("/api/capabilities"))
+  .then((response) => response.json())
+  .then((value) => {
+    uploadsEnabled = !!value.uploads;
+  });
+async function uploadToPane(
+  file: File,
+  session: string,
+  block: string,
+): Promise<string> {
+  if (!workspaceReady || session !== sessionId)
+    throw new Error("Workspace unavailable");
+  if (!uploadsEnabled)
+    throw new Error(
+      "Uploads are disabled; configure -uploads with web password authentication.",
+    );
+  const body = new FormData();
+  body.append("file", file, file.name);
+  const query = new URLSearchParams({ session, block });
+  const response = await fetch(endpoint(`/api/upload?${query.toString()}`), {
+    method: "POST",
+    body,
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.message ?? "Upload failed");
+  status.textContent = `Uploaded ${result.display_name || result.name}`;
+  return result.path;
 }
-uploadInput.addEventListener('change',()=>{
-  const terminal=panes.get(activeWindow?.focused_block_id??'')?.terminal;
-  const files=Array.from(uploadInput.files??[]);uploadInput.value='';
-  if(files.length>8){status.textContent='Select at most eight files.';return;}
-  if(terminal)void (async()=>{for(const file of files)await terminal.uploadFile(file)})().catch(error=>{status.textContent=String(error);});
+uploadInput.addEventListener("change", () => {
+  const terminal = panes.get(activeWindow?.focused_block_id ?? "")?.terminal;
+  const files = Array.from(uploadInput.files ?? []);
+  uploadInput.value = "";
+  if (files.length > 8) {
+    status.textContent = "Select at most eight files.";
+    return;
+  }
+  if (terminal)
+    void (async () => {
+      for (const file of files) await terminal.uploadFile(file);
+    })().catch((error) => {
+      status.textContent = String(error);
+    });
 });
-workspace.addEventListener('upload-error',event=>{status.textContent=(event as CustomEvent).detail;});
+workspace.addEventListener("upload-error", (event) => {
+  status.textContent = (event as CustomEvent).detail;
+});
 
 function icon(name: string) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -177,15 +316,7 @@ function icon(name: string) {
 }
 
 function terminalTheme() {
-  return {
-    ...WebTerminal.getTheme("tango")!,
-    background: appearance.matches ? "#28282c" : "#f4f4f6",
-    foreground: appearance.matches ? "#e2e2e7" : "#424449",
-    cursor: appearance.matches ? "#b4aaff" : "#7568ef",
-    cursorAccent: appearance.matches ? "#28282c" : "#f4f4f6",
-    selectionBackground: appearance.matches ? "#514775" : "#dcd7fa",
-    selectionForeground: appearance.matches ? "#ffffff" : "#302d40",
-  };
+  return activeTheme.terminal;
 }
 
 function focusTerminal() {
@@ -195,43 +326,69 @@ function focusTerminal() {
 }
 
 class WorkspaceHTTPError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
 }
 
-async function api<T>(path: string, body?: Record<string, unknown>, controller = new AbortController()): Promise<T> {
+async function api<T>(
+  path: string,
+  body?: Record<string, unknown>,
+  controller = new AbortController(),
+): Promise<T> {
   let timer: number | undefined;
   const deadline = new Promise<never>((_, reject) => {
-    timer = window.setTimeout(() => {
-      // An aborted transport may not settle promptly after a tab wakes.
-      reject(new Error("Workspace request timed out"));
-      controller.abort();
-    }, body ? 10000 : 6000);
+    timer = window.setTimeout(
+      () => {
+        // An aborted transport may not settle promptly after a tab wakes.
+        reject(new Error("Workspace request timed out"));
+        controller.abort();
+      },
+      body ? 10000 : 6000,
+    );
   });
   const request = fetch(endpoint(path), {
-    ...(body && { method: "POST", redirect: "error" as const, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    ...(body && {
+      method: "POST",
+      redirect: "error" as const,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
     signal: controller.signal,
-  }).then(async response => {
+  }).then(async (response) => {
     if (!response.ok) {
       const error = await response.json().catch(() => ({}));
-      throw new WorkspaceHTTPError(response.status, error.message ?? `Request failed (${response.status})`);
+      throw new WorkspaceHTTPError(
+        response.status,
+        error.message ?? `Request failed (${response.status})`,
+      );
     }
     return response.json() as Promise<T>;
   });
-  try { return await Promise.race([request, deadline]); }
-  finally { window.clearTimeout(timer); }
+  try {
+    return await Promise.race([request, deadline]);
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 function updateWorkspaceTitle(next: View | null) {
   const session = next ? next.label || "Shell" : "";
   const focused = activeWindow?.focused_block_id;
-  const pane = next && focused ? next.terminal_metadata[focused]?.title || "Shell" : "";
+  const pane =
+    next && focused ? next.terminal_metadata[focused]?.title || "Shell" : "";
   if (session === titleSession && pane === titlePane) return;
   titleSession = session;
   titlePane = pane;
   const name = (value: string) => value.replace(/\s+/g, " ").trim() || "Shell";
   const sessionName = session ? name(session) : "";
   // Quote bell-leading names so only an unread bell can prefix the title.
-  const label = sessionName.startsWith(bellIcon) ? `“${sessionName}”` : sessionName;
+  const label = sessionName.startsWith(bellIcon)
+    ? `“${sessionName}”`
+    : sessionName;
   workspaceTitle = label ? label + (pane ? ` · ${name(pane)}` : "") : baseTitle;
   ringingTitle = `${bellIcon} ${workspaceTitle}`;
 }
@@ -259,14 +416,20 @@ function acknowledgedBell(id: string): number {
   let legacy = 0;
   if (seen === undefined) {
     // Recover acknowledgements from tabs opened before browser-wide storage.
-    try { legacy = storedBellCount(sessionStorage.getItem(key)); } catch { /* Storage is optional. */ }
+    try {
+      legacy = storedBellCount(sessionStorage.getItem(key));
+    } catch {
+      /* Storage is optional. */
+    }
     seen = legacy;
   }
   try {
     const saved = storedBellCount(localStorage.getItem(key));
     seen = Math.max(seen, saved);
     if (legacy > saved) localStorage.setItem(key, String(legacy));
-  } catch { /* Keep the watermark in memory if storage is unavailable. */ }
+  } catch {
+    /* Keep the watermark in memory if storage is unavailable. */
+  }
   acknowledgedBells.set(id, seen);
   return seen;
 }
@@ -275,8 +438,15 @@ function updateBells(next: View | null) {
   pendingBells.clear();
   // Use the server's pane-lifetime counters, even for panes whose terminal
   // isn't mounted. Neither replay nor unrelated metadata can create a bell.
-  for (const [id, { bell_count: count }] of Object.entries(next?.terminal_metadata ?? {})) {
-    if (count && count > (acknowledgedBells.get(id) ?? 0) && count > acknowledgedBell(id)) pendingBells.set(id, count);
+  for (const [id, { bell_count: count }] of Object.entries(
+    next?.terminal_metadata ?? {},
+  )) {
+    if (
+      count &&
+      count > (acknowledgedBells.get(id) ?? 0) &&
+      count > acknowledgedBell(id)
+    )
+      pendingBells.set(id, count);
   }
   renderBells();
 }
@@ -288,33 +458,51 @@ function acknowledgeBell(id: string) {
   acknowledgedBells.set(id, seen);
   // A new tab viewing the same pane must not re-alert for an old bell.
   const key = bellKey(id);
-  try { localStorage.setItem(key, String(seen)); } catch {
-    try { sessionStorage.setItem(key, String(seen)); } catch { /* Keep it in memory. */ }
+  try {
+    localStorage.setItem(key, String(seen));
+  } catch {
+    try {
+      sessionStorage.setItem(key, String(seen));
+    } catch {
+      /* Keep it in memory. */
+    }
   }
   pendingBells.delete(id);
   renderBells();
 }
 
 function updateMetadata(next: View) {
-  for(const [id,metadata] of Object.entries(next.terminal_metadata??{})){
-    const pane=panes.get(id);if(!pane)continue;
-    pane.terminal?.setViewerBusy(metadata.viewer_busy === true, metadata.browser_viewer === true);
-    const label=pane.element.querySelector<HTMLElement>('.pane-label');
-    if(label){
-      const title=metadata.title||'Shell';const pwd=metadata.pwd||'';
+  for (const [id, metadata] of Object.entries(next.terminal_metadata ?? {})) {
+    const pane = panes.get(id);
+    if (!pane) continue;
+    pane.terminal?.setViewerBusy(
+      metadata.viewer_busy === true,
+      metadata.browser_viewer === true,
+    );
+    const label = pane.element.querySelector<HTMLElement>(".pane-label");
+    if (label) {
+      const title = metadata.title || "Shell";
+      const pwd = metadata.pwd || "";
       // Avoid rewrites/relayout on the 1.5s poll when nothing changed.
-      if(label.textContent!==title)label.textContent=title;
-      if(label.title!==pwd)label.title=pwd;
+      if (label.textContent !== title) label.textContent = title;
+      if (label.title !== pwd) label.title = pwd;
     }
-    const badge=pane.element.querySelector<HTMLElement>('.pane-status');
-    if(badge){
-      const hidden=!metadata.state||metadata.state==='idle';
-      const text=metadata.state+(metadata.progress!==undefined?` ${metadata.progress}%`:'');
-      const tip=metadata.message||metadata.status_title||metadata.app||metadata.state;
-      if(badge.hidden!==hidden)badge.hidden=hidden;
-      if(badge.dataset.state!==metadata.state)badge.dataset.state=metadata.state;
-      if(badge.textContent!==text)badge.textContent=text;
-      if(badge.title!==tip)badge.title=tip;
+    const badge = pane.element.querySelector<HTMLElement>(".pane-status");
+    if (badge) {
+      const hidden = !metadata.state || metadata.state === "idle";
+      const text =
+        metadata.state +
+        (metadata.progress !== undefined ? ` ${metadata.progress}%` : "");
+      const tip =
+        metadata.message ||
+        metadata.status_title ||
+        metadata.app ||
+        metadata.state;
+      if (badge.hidden !== hidden) badge.hidden = hidden;
+      if (badge.dataset.state !== metadata.state)
+        badge.dataset.state = metadata.state;
+      if (badge.textContent !== text) badge.textContent = text;
+      if (badge.title !== tip) badge.title = tip;
     }
   }
 }
@@ -327,17 +515,24 @@ function cancelPoll() {
 
 function syncWorkspaceControls() {
   workspace.classList.toggle("workspace-unavailable", !workspaceReady);
-  for (const pane of panes.values()) pane.terminal?.setWorkspaceAvailable(workspaceReady);
-  document.querySelectorAll<HTMLButtonElement>("[data-session], .window-tab, .pane-actions button").forEach(button => {
-    button.disabled = !workspaceReady || !view;
-  });
+  for (const pane of panes.values())
+    pane.terminal?.setWorkspaceAvailable(workspaceReady);
+  document
+    .querySelectorAll<HTMLButtonElement>(
+      "[data-session], .window-tab, .pane-actions button",
+    )
+    .forEach((button) => {
+      button.disabled = !workspaceReady || !view;
+    });
 }
 
 function showWorkspaceStatus(message = "") {
   if (!message && workspaceReady && previousWindow) {
     const previous = previousWindow;
     const label = `Return to ${previous.label || "previous tab"}`;
-    const existing = status.querySelector<HTMLButtonElement>("[data-return-window]");
+    const existing = status.querySelector<HTMLButtonElement>(
+      "[data-return-window]",
+    );
     if (existing?.dataset.returnWindow === previous.window_id) {
       if (existing.textContent !== label) existing.textContent = label;
       return;
@@ -347,9 +542,13 @@ function showWorkspaceStatus(message = "") {
     back.type = "button";
     back.dataset.returnWindow = previous.window_id;
     back.textContent = label;
-    back.addEventListener("click", () => void act("focus-window", { window: previous.window_id }));
+    back.addEventListener(
+      "click",
+      () => void act("focus-window", { window: previous.window_id }),
+    );
     status.append(back);
-  } else if (status.childElementCount || status.textContent !== message) status.textContent = message;
+  } else if (status.childElementCount || status.textContent !== message)
+    status.textContent = message;
 }
 
 function setWorkspaceReady(ready: boolean) {
@@ -368,7 +567,9 @@ function selectSession(id: string) {
   uncertainAction = false;
   view = undefined;
   workspaceReady = false;
-  sessionLabel.textContent = sessionList.find(session => session.session_id === id)?.label || "Sessions";
+  sessionLabel.textContent =
+    sessionList.find((session) => session.session_id === id)?.label ||
+    "Sessions";
   render();
   updateWorkspaceTitle(null);
   updateBells(null);
@@ -382,25 +583,46 @@ function selectSession(id: string) {
 function applyWorkspace(snapshot: WorkspaceSnapshot, fromAction = false) {
   const { sessions, view: next, instance_id: received, selection } = snapshot;
   const changedInstance = instanceId !== undefined && instanceId !== received;
-  if (!changedInstance && next && view && next.session_id === view.session_id && next.revision < view.revision)
+  if (
+    !changedInstance &&
+    next &&
+    view &&
+    next.session_id === view.session_id &&
+    next.revision < view.revision
+  )
     throw new Error("Out-of-date workspace response");
   sessionList = sessions;
   availableInstance = received;
   if (sessionId && (selection === "missing" || changedInstance)) {
     setWorkspaceReady(false);
-    showWorkspaceStatus(changedInstance
-      ? "Connected to a different rexweb instance. Select a session to continue."
-      : "This session is unavailable on the connected server. Select another session or wait for it to return.");
+    showWorkspaceStatus(
+      changedInstance
+        ? "Connected to a different rexweb instance. Select a session to continue."
+        : "This session is unavailable on the connected server. Select another session or wait for it to return.",
+    );
     return;
   }
   selectSession(next?.session_id ?? "");
   instanceId = received;
   sessionLabel.textContent = next?.label || "Sessions";
   const redraw = next && (!view || next.revision > view.revision);
-  if (redraw && !fromAction && view && next.active_window_id !== view.active_window_id) {
-    previousWindow = next.windows.find(window => window.window_id === view?.active_window_id);
+  if (
+    redraw &&
+    !fromAction &&
+    view &&
+    next.active_window_id !== view.active_window_id
+  ) {
+    previousWindow = next.windows.find(
+      (window) => window.window_id === view?.active_window_id,
+    );
   } else if (fromAction) previousWindow = undefined;
-  if (previousWindow && !next?.windows.some(window => window.window_id === previousWindow?.window_id)) previousWindow = undefined;
+  if (
+    previousWindow &&
+    !next?.windows.some(
+      (window) => window.window_id === previousWindow?.window_id,
+    )
+  )
+    previousWindow = undefined;
   if (redraw) {
     view = next;
     workspaceReady = true;
@@ -409,39 +631,60 @@ function applyWorkspace(snapshot: WorkspaceSnapshot, fromAction = false) {
   if (next) updateMetadata(next);
   updateWorkspaceTitle(next);
   updateBells(next);
-  showWorkspaceStatus(uncertainAction ? "The last action could not be confirmed. Check the workspace before repeating it."
-    : !next ? "Create or select a session." : !next.windows.length ? "This session has no terminal tabs." : "");
+  showWorkspaceStatus(
+    uncertainAction
+      ? "The last action could not be confirmed. Check the workspace before repeating it."
+      : !next
+        ? "Create or select a session."
+        : !next.windows.length
+          ? "This session has no terminal tabs."
+          : "",
+  );
 }
 
 function refreshError(error: unknown) {
   availableInstance = undefined;
   setWorkspaceReady(false);
-  showWorkspaceStatus(error instanceof WorkspaceHTTPError && error.status === 401
-    ? "Authentication required. Reload and sign in to reconnect."
-    : error instanceof WorkspaceHTTPError && error.status === 403
-      ? "Access denied. Check the configured URL and proxy."
-      : "Could not verify the current workspace. Retrying…");
+  showWorkspaceStatus(
+    error instanceof WorkspaceHTTPError && error.status === 401
+      ? "Authentication required. Reload and sign in to reconnect."
+      : error instanceof WorkspaceHTTPError && error.status === 403
+        ? "Access denied. Check the configured URL and proxy."
+        : "Could not verify the current workspace. Retrying…",
+  );
 }
 
 async function refresh(force = false) {
   if (acting || dragging || (poll && !force)) return;
   poll?.abort();
-  const request = poll = new AbortController();
+  const request = (poll = new AbortController());
   const generation = workspaceGeneration;
   const requested = sessionId;
   try {
-    const snapshot = await api<unknown>(`/api/sessions?${new URLSearchParams({ session: requested })}`, undefined, request);
+    const snapshot = await api<unknown>(
+      `/api/sessions?${new URLSearchParams({ session: requested })}`,
+      undefined,
+      request,
+    );
     if (poll === request && generation === workspaceGeneration && !dragging)
       applyWorkspace(parseWorkspace(snapshot, requested));
   } catch (error) {
-    if (poll === request && generation === workspaceGeneration) refreshError(error);
+    if (poll === request && generation === workspaceGeneration)
+      refreshError(error);
   } finally {
     if (poll === request) poll = undefined;
   }
 }
 
 async function act(op: string, args: Record<string, unknown> = {}) {
-  if (acting || !canAct(op) || (op !== "create" && args.session !== undefined && args.session !== sessionId)) return;
+  if (
+    acting ||
+    !canAct(op) ||
+    (op !== "create" &&
+      args.session !== undefined &&
+      args.session !== sessionId)
+  )
+    return;
   acting = true;
   uncertainAction = false;
   cancelPoll();
@@ -450,16 +693,41 @@ async function act(op: string, args: Record<string, unknown> = {}) {
   const targetInstance = op === "create" ? availableInstance : instanceId;
   let reconcile = false;
   try {
-    const result = await api<{ workspace: unknown; session_id?: string }>("/api/action", {
-      op, session: requested, ...args, instance_id: targetInstance,
-    });
-    if (generation !== workspaceGeneration) { reconcile = true; return; }
-    if (op === "create" && (typeof result.session_id !== "string" || !result.session_id)) throw new Error("Missing created session");
-    const snapshot = parseWorkspace(result.workspace, op === "destroy" ? null : op === "create" ? result.session_id! : requested);
-    if (snapshot.instance_id !== targetInstance ||
-      (op === "destroy" ? snapshot.sessions.some(session => session.session_id === requested) : snapshot.selection !== "selected"))
+    const result = await api<{ workspace: unknown; session_id?: string }>(
+      "/api/action",
+      {
+        op,
+        session: requested,
+        ...args,
+        instance_id: targetInstance,
+      },
+    );
+    if (generation !== workspaceGeneration) {
+      reconcile = true;
+      return;
+    }
+    if (
+      op === "create" &&
+      (typeof result.session_id !== "string" || !result.session_id)
+    )
+      throw new Error("Missing created session");
+    const snapshot = parseWorkspace(
+      result.workspace,
+      op === "destroy"
+        ? null
+        : op === "create"
+          ? result.session_id!
+          : requested,
+    );
+    if (
+      snapshot.instance_id !== targetInstance ||
+      (op === "destroy"
+        ? snapshot.sessions.some((session) => session.session_id === requested)
+        : snapshot.selection !== "selected")
+    )
       throw new Error("Unconfirmed workspace action");
-    if (op === "create" || op === "destroy") selectSession(snapshot.view?.session_id ?? "");
+    if (op === "create" || op === "destroy")
+      selectSession(snapshot.view?.session_id ?? "");
     applyWorkspace(snapshot, true);
     focusTerminal();
   } catch (error) {
@@ -467,8 +735,14 @@ async function act(op: string, args: Record<string, unknown> = {}) {
       // A lost response didn't cancel a mutation already accepted by the server.
       // Read the workspace again; never retry the POST automatically.
       reconcile = true;
-      uncertainAction = !(error instanceof WorkspaceHTTPError && error.status < 500);
-      if (uncertainAction || (error instanceof WorkspaceHTTPError && [401, 403, 404, 409].includes(error.status)))
+      uncertainAction = !(
+        error instanceof WorkspaceHTTPError && error.status < 500
+      );
+      if (
+        uncertainAction ||
+        (error instanceof WorkspaceHTTPError &&
+          [401, 403, 404, 409].includes(error.status))
+      )
         refreshError(error);
       else showWorkspaceStatus(String(error));
     }
@@ -479,13 +753,17 @@ async function act(op: string, args: Record<string, unknown> = {}) {
 }
 
 function canAct(op: string): boolean {
-  return op === "create" ? availableInstance !== undefined : workspaceReady && view !== undefined;
+  return op === "create"
+    ? availableInstance !== undefined
+    : workspaceReady && view !== undefined;
 }
 
 function place(element: HTMLElement, [x, y, width, height]: Rect) {
   Object.assign(element.style, {
-    left: `${100 * x}%`, top: `${100 * y}%`,
-    width: `${100 * width}%`, height: `${100 * height}%`,
+    left: `${100 * x}%`,
+    top: `${100 * y}%`,
+    width: `${100 * width}%`,
+    height: `${100 * height}%`,
   });
 }
 
@@ -510,7 +788,9 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
     bell.setAttribute("role", "img");
     bell.setAttribute("aria-label", "Unread terminal bell");
     bell.title = "Terminal bell — click this pane to clear";
-    const badge=document.createElement('span');badge.className='pane-status';badge.hidden=true;
+    const badge = document.createElement("span");
+    badge.className = "pane-status";
+    badge.hidden = true;
     title.append(icon("terminal"), label, bell, badge);
     const actions = document.createElement("div");
     actions.className = "pane-actions";
@@ -520,6 +800,7 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
     zoom.addEventListener("click", () => runCommand("zoom-block", id));
     actions.append(zoom);
     for (const [op, name, glyph] of [
+      ["move-pane-to-tab", "Move pane to tab", "move-tab"],
       ["split-right", "Split right", "right"],
       ["split-down", "Split down", "down"],
       ["close-block", "Close pane", "close"],
@@ -545,35 +826,58 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
     element.addEventListener("click", () => acknowledgeBell(id), true);
     const focusPane = (event: PointerEvent | MouseEvent) => {
       if ((event.target as Element).closest("button")) return;
-      if (!(event instanceof PointerEvent) || event.pointerType !== "touch") panes.get(id)?.terminal?.focus(true);
-      if (activeWindow?.focused_block_id !== id) void act("focus-block", { block: id });
+      if (!(event instanceof PointerEvent) || event.pointerType !== "touch")
+        panes.get(id)?.terminal?.focus(true);
+      if (activeWindow?.focused_block_id !== id)
+        void act("focus-block", { block: id });
     };
     header.addEventListener("click", focusPane);
-    element.addEventListener("pointerdown", event => {
+    element.addEventListener("pointerdown", (event) => {
       if (!(event.target as Element).closest(".pane-header")) focusPane(event);
     });
     const url = new URL("api/terminal", document.baseURI);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    url.search = new URLSearchParams({ session: sessionId, block: id }).toString();
+    url.search = new URLSearchParams({
+      session: sessionId,
+      block: id,
+    }).toString();
     const mounted = pane;
-    const ownerSession=sessionId;
-    void WebTerminal.create(terminal, url.href, { autofocus: false, fontSize: 14, renderer: rendererChoice, bidi: bidiEnabled, theme: terminalTheme(), uploadFile:file=>uploadToPane(file,ownerSession,id) }).then((instance) => {
-      if (panes.get(id) === mounted) {
-        mounted.terminal = instance;
-        instance.setWorkspaceAvailable(workspaceReady);
-        const active = activeWindow?.focused_block_id === id;
-        instance.setCursorBlink(active);
-        if (active) { focusTerminal(); runSearch(); }
-      }
-      else instance.dispose();
-    }).catch((error) => { terminal.textContent = String(error); });
+    const ownerSession = sessionId;
+    void WebTerminal.create(terminal, url.href, {
+      autofocus: false,
+      fontSize: 14,
+      renderer: rendererChoice,
+      bidi: bidiEnabled,
+      theme: terminalTheme(),
+      canUpload: () => uploadsEnabled,
+      uploadFile: (file) => uploadToPane(file, ownerSession, id),
+    })
+      .then((instance) => {
+        if (panes.get(id) === mounted) {
+          mounted.terminal = instance;
+          instance.setWorkspaceAvailable(workspaceReady);
+          const active = activeWindow?.focused_block_id === id;
+          instance.setCursorBlink(active);
+          if (active) {
+            focusTerminal();
+            runSearch();
+          }
+        } else instance.dispose();
+      })
+      .catch((error) => {
+        terminal.textContent = String(error);
+      });
   }
-  pane.element.querySelector(".pane-label")!.textContent = block.label || "Shell";
+  pane.element.querySelector(".pane-label")!.textContent =
+    block.label || "Shell";
   const active = activeWindow?.focused_block_id === id;
   pane.element.classList.toggle("active", active);
   pane.terminal?.setCursorBlink(active);
   const zoomed = activeWindow?.zoomed_block_id;
-  pane.element.classList.toggle("-zoom-hidden", zoomed !== undefined && zoomed !== id);
+  const wasZoomHidden = pane.element.classList.contains("-zoom-hidden");
+  const zoomHidden = zoomed !== undefined && zoomed !== id;
+  pane.element.classList.toggle("-zoom-hidden", zoomHidden);
+  if (wasZoomHidden && !zoomHidden) pane.terminal?.restorePresentation();
   const maximised = zoomed === id;
   const zoomLabel = maximised ? "Restore Pane" : "Zoom Pane";
   if (pane.zoom.getAttribute("aria-label") !== zoomLabel) {
@@ -581,29 +885,41 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
     pane.zoom.title = `${zoomLabel} (⇧⌘↵)`;
     pane.zoom.setAttribute("aria-keyshortcuts", "Shift+Meta+Enter");
     pane.zoom.setAttribute("aria-label", zoomLabel);
-    pane.zoom.querySelector("use")!.setAttribute("href", maximised ? "#icon-restore" : "#icon-zoom");
+    pane.zoom
+      .querySelector("use")!
+      .setAttribute("href", maximised ? "#icon-restore" : "#icon-zoom");
   }
   place(pane.element, maximised ? [0, 0, 1, 1] : rect);
 }
 
 function firstBlock(node: Layout): string | null {
-  return node.split ? firstBlock(node.split.before) : node.block_id ?? null;
+  return node.split ? firstBlock(node.split.before) : (node.block_id ?? null);
 }
 
 function placeDivider(divider: HTMLElement, node: Layout) {
   const { direction, ratio } = node.split!;
   const [x, y, width, height] = node.rect;
   const horizontal = direction === "horizontal";
-  place(divider, horizontal ? [x + width * ratio, y, 0, height] : [x, y + height * ratio, width, 0]);
-  Object.assign(divider.style, horizontal ?
-    { width: "9px", marginLeft: "-4px", cursor: "col-resize" } :
-    { height: "9px", marginTop: "-4px", cursor: "row-resize" });
+  place(
+    divider,
+    horizontal
+      ? [x + width * ratio, y, 0, height]
+      : [x, y + height * ratio, width, 0],
+  );
+  Object.assign(
+    divider.style,
+    horizontal
+      ? { width: "9px", marginLeft: "-4px", cursor: "col-resize" }
+      : { height: "9px", marginTop: "-4px", cursor: "row-resize" },
+  );
   divider.setAttribute("aria-valuenow", String(Math.round(ratio * 100)));
 }
 
 function placePreview(node: Layout) {
   if (node.split) {
-    const divider = workspace.querySelector<HTMLElement>(`[data-split="${CSS.escape(node.split.split_id)}"]`);
+    const divider = workspace.querySelector<HTMLElement>(
+      `[data-split="${CSS.escape(node.split.split_id)}"]`,
+    );
     if (divider) placeDivider(divider, node);
     placePreview(node.split.before);
     placePreview(node.split.after);
@@ -613,7 +929,11 @@ function placePreview(node: Layout) {
   }
 }
 
-function renderLayout(node: Layout, blocks: Map<string, Block>, keep: Set<string>) {
+function renderLayout(
+  node: Layout,
+  blocks: Map<string, Block>,
+  keep: Set<string>,
+) {
   if (!node.split) {
     const block = node.block_id && blocks.get(node.block_id);
     if (block) mountPane(block, node.rect, keep);
@@ -633,7 +953,10 @@ function renderLayout(node: Layout, blocks: Map<string, Block>, keep: Set<string
   divider.tabIndex = 0;
   divider.setAttribute("role", "separator");
   divider.setAttribute("aria-label", "Resize split");
-  divider.setAttribute("aria-orientation", horizontal ? "vertical" : "horizontal");
+  divider.setAttribute(
+    "aria-orientation",
+    horizontal ? "vertical" : "horizontal",
+  );
   placeDivider(divider, node);
 
   const resize = async (next: number) => {
@@ -641,8 +964,10 @@ function renderLayout(node: Layout, blocks: Map<string, Block>, keep: Set<string
     const afterId = firstBlock(after);
     if (beforeId && afterId) {
       await act("resize-split", {
-        before: beforeId, after: afterId, direction,
-        ratio: Math.min(.95, Math.max(.05, next)),
+        before: beforeId,
+        after: afterId,
+        direction,
+        ratio: Math.min(0.95, Math.max(0.05, next)),
       });
       // Reconcile the preview with the daemon, including a rejected resize.
       if (!dragging) render();
@@ -657,8 +982,15 @@ function renderLayout(node: Layout, blocks: Map<string, Block>, keep: Set<string
   };
   const pointerRatio = (event: PointerEvent) => {
     const box = workspace.getBoundingClientRect();
-    return Math.min(.95, Math.max(.05, horizontal ? ((event.clientX - box.left) / box.width - x) / width :
-      ((event.clientY - box.top) / box.height - y) / height));
+    return Math.min(
+      0.95,
+      Math.max(
+        0.05,
+        horizontal
+          ? ((event.clientX - box.left) / box.width - x) / width
+          : ((event.clientY - box.top) / box.height - y) / height,
+      ),
+    );
   };
   const endDrag = (commit = false) => {
     if (pointerId === undefined) return;
@@ -670,7 +1002,8 @@ function renderLayout(node: Layout, blocks: Map<string, Block>, keep: Set<string
     dragging = false;
     document.body.classList.remove("resizing-columns", "resizing-rows");
     window.removeEventListener("blur", cancelDrag);
-    if (divider.hasPointerCapture(captured)) divider.releasePointerCapture(captured);
+    if (divider.hasPointerCapture(captured))
+      divider.releasePointerCapture(captured);
   };
   const cancelDrag = () => endDrag();
   divider.addEventListener("pointerdown", (event) => {
@@ -678,7 +1011,9 @@ function renderLayout(node: Layout, blocks: Map<string, Block>, keep: Set<string
     event.preventDefault();
     pointerId = event.pointerId;
     dragging = true;
-    document.body.classList.add(horizontal ? "resizing-columns" : "resizing-rows");
+    document.body.classList.add(
+      horizontal ? "resizing-columns" : "resizing-rows",
+    );
     divider.focus({ preventScroll: true });
     divider.setPointerCapture(event.pointerId);
     window.addEventListener("blur", cancelDrag);
@@ -687,7 +1022,8 @@ function renderLayout(node: Layout, blocks: Map<string, Block>, keep: Set<string
     if (event.pointerId !== pointerId) return;
     event.preventDefault();
     previewRatio = pointerRatio(event);
-    if (previewFrame === undefined) previewFrame = requestAnimationFrame(paintPreview);
+    if (previewFrame === undefined)
+      previewFrame = requestAnimationFrame(paintPreview);
   });
   divider.addEventListener("lostpointercapture", cancelDrag);
   divider.addEventListener("pointercancel", cancelDrag);
@@ -701,8 +1037,12 @@ function renderLayout(node: Layout, blocks: Map<string, Block>, keep: Set<string
     void resize(previewRatio);
   });
   divider.addEventListener("keydown", (event) => {
-    const step = event.key === (horizontal ? "ArrowLeft" : "ArrowUp") ? -.05 :
-      event.key === (horizontal ? "ArrowRight" : "ArrowDown") ? .05 : 0;
+    const step =
+      event.key === (horizontal ? "ArrowLeft" : "ArrowUp")
+        ? -0.05
+        : event.key === (horizontal ? "ArrowRight" : "ArrowDown")
+          ? 0.05
+          : 0;
     if (step) {
       event.preventDefault();
       void resize(ratio + step);
@@ -715,29 +1055,42 @@ function render() {
   paneDrag.cancel();
   if (chooser.open && chooserMode === "move-pane") renderChooser();
   const previousBlock = activeWindow?.focused_block_id;
-  activeWindow = view?.windows?.find((entry) => entry.window_id === view?.active_window_id);
-  windows.replaceChildren(...(view?.windows ?? []).map((entry) => {
-    const button = document.createElement("button");
-    button.className = "window-tab";
-    button.dataset.window = entry.window_id;
-    const label = document.createElement("span");
-    label.textContent = entry.label || "Terminal";
-    button.title = label.textContent;
-    button.append(icon("terminal"), label);
-    button.setAttribute("aria-current", String(entry === activeWindow));
-    button.addEventListener("click", () => {
-      if (entry.window_id !== activeWindow?.window_id) void act("focus-window", { window: entry.window_id });
-      else focusTerminal();
-    });
-    button.addEventListener("dblclick", () => runCommand("rename-window", undefined, entry.label, entry.window_id));
-    return button;
-  }));
-  const focusedSplit = (document.activeElement as HTMLElement | null)?.dataset.split;
-  for (const divider of workspace.querySelectorAll(".divider")) divider.remove();
+  activeWindow = view?.windows?.find(
+    (entry) => entry.window_id === view?.active_window_id,
+  );
+  windows.replaceChildren(
+    ...(view?.windows ?? []).map((entry) => {
+      const button = document.createElement("button");
+      button.className = "window-tab";
+      button.dataset.window = entry.window_id;
+      const label = document.createElement("span");
+      label.textContent = entry.label || "Terminal";
+      button.title = label.textContent;
+      button.append(icon("terminal"), label);
+      button.setAttribute("aria-current", String(entry === activeWindow));
+      button.addEventListener("click", () => {
+        if (entry.window_id !== activeWindow?.window_id)
+          void act("focus-window", { window: entry.window_id });
+        else focusTerminal();
+      });
+      button.addEventListener("dblclick", () =>
+        runCommand("rename-window", undefined, entry.label, entry.window_id),
+      );
+      return button;
+    }),
+  );
+  const focusedSplit = (document.activeElement as HTMLElement | null)?.dataset
+    .split;
+  for (const divider of workspace.querySelectorAll(".divider"))
+    divider.remove();
   const keep = new Set<string>();
   for (const layer of activeWindow?.layers ?? []) {
     if (layer.kind === "tiled" && layer.layout) {
-      renderLayout(layer.layout, new Map(layer.blocks?.map((block) => [block.block_id, block])), keep);
+      renderLayout(
+        layer.layout,
+        new Map(layer.blocks?.map((block) => [block.block_id, block])),
+        keep,
+      );
     }
   }
   for (const [id, pane] of panes) {
@@ -751,66 +1104,148 @@ function render() {
     const empty = document.createElement("div");
     empty.className = "empty-state";
     const label = document.createElement("p");
-    label.textContent = !workspaceReady ? "Waiting for the selected workspace" : view ? "Open a terminal to get started" : "Your sessions, ready when you are";
+    label.textContent = !workspaceReady
+      ? "Waiting for the selected workspace"
+      : view
+        ? "Open a terminal to get started"
+        : "Your sessions, ready when you are";
     const button = document.createElement("button");
     button.className = "primary";
     button.textContent = view ? "New tab" : "New session";
-    button.addEventListener("click", () => runCommand(view ? "new-window" : "create"));
+    button.addEventListener("click", () =>
+      runCommand(view ? "new-window" : "create"),
+    );
     empty.append(icon("terminal"), label, button);
     workspace.append(empty);
   }
   if (focusedSplit) {
-    workspace.querySelector<HTMLElement>(`[data-split="${CSS.escape(focusedSplit)}"]`)?.focus();
+    workspace
+      .querySelector<HTMLElement>(`[data-split="${CSS.escape(focusedSplit)}"]`)
+      ?.focus();
   }
   syncWorkspaceControls();
-  if (previousBlock !== activeWindow?.focused_block_id) { focusTerminal(); runSearch(); }
+  if (previousBlock !== activeWindow?.focused_block_id) {
+    focusTerminal();
+    runSearch();
+  }
 }
 
-function runCommand(op: string, block = activeWindow?.focused_block_id, initialName = "", window = activeWindow?.window_id) {
+function runCommand(
+  op: string,
+  block = activeWindow?.focused_block_id,
+  initialName = "",
+  window = activeWindow?.window_id,
+) {
   chooser.close();
   if (!canAct(op)) return;
-  if(op==='upload-file'){uploadInput.click();return;}
-  if(op==='previous-prompt'||op==='next-prompt'){
-    if(!panes.get(block??'')?.terminal?.navigatePrompt(op==='previous-prompt'))status.textContent='No retained prompt in that direction.';
-    focusTerminal();return;
-  }
-  if(op==='export-text'||op==='export-html'||op==='export-vt'){void exportFocused(op.slice(7) as 'text'|'html'|'vt');return;}
-  if (op === "create" || op === "rename" || op === "rename-window" || op === "destroy" || op === "close-block") {
-    const renaming = op === "rename" || op === "rename-window";
-    const naming = op === "create" || renaming;
-    const label = op === "create" ? "New session" : op === "rename-window" ? "Rename tab" : op === "rename" ? "Rename session" :
-      op === "destroy" ? "End session?" : "Close pane?";
-    document.querySelector("#action-title")!.textContent = label;
-    document.querySelector("#action-description")!.textContent = naming ?
-      (op === "create" ? "Start a new terminal workspace." : op === "rename-window" ? "Choose a name for this tab." : "Choose a name for this workspace.") :
-      (op === "destroy" ? `This will end “${view?.label || "this session"}” and its running programs.` :
-        "This will close this terminal and its running program.");
-    const nameLabel = document.querySelector<HTMLElement>("#action-label")!;
-    nameLabel.hidden = !naming;
-    nameLabel.textContent = op === "rename-window" ? "Tab name" : "Session name";
-    actionName.hidden = !naming;
-    actionName.disabled = !naming;
-    actionName.value = op === "rename" ? view?.label ?? "" : op === "rename-window" ? initialName || activeWindow?.label || "" : initialName;
-    const submit = document.querySelector<HTMLButtonElement>("#action-submit")!;
-    submit.textContent = op === "create" ? "Create session" : renaming ? "Save name" :
-      op === "destroy" ? "End session" : "Close pane";
-    submit.classList.toggle("danger", !naming);
-    const targetSession = sessionId;
-    pendingAction = () => void act(op, { session: targetSession, block, ...(op === "rename-window" ? { window } : {}), ...(naming ? { label: actionName.value.trim() } : {}) });
-    actionDialog.showModal();
-    if (naming) { actionName.focus(); actionName.select(); }
-    else actionDialog.querySelector<HTMLButtonElement>("[data-dismiss]")!.focus();
+  if (op === "upload-file") {
+    uploadInput.click();
     return;
   }
-  if (op === "move-pane-to-tab" && block && view && activeWindow && view.windows.length > 1) {
-    movePicker = { block, session: sessionId, window: activeWindow.window_id, revision: view.revision };
+  if (op === "previous-prompt" || op === "next-prompt") {
+    if (
+      !panes
+        .get(block ?? "")
+        ?.terminal?.navigatePrompt(op === "previous-prompt")
+    )
+      status.textContent = "No retained prompt in that direction.";
+    focusTerminal();
+    return;
+  }
+  if (op === "export-text" || op === "export-html" || op === "export-vt") {
+    void exportFocused(op.slice(7) as "text" | "html" | "vt");
+    return;
+  }
+  if (
+    op === "create" ||
+    op === "rename" ||
+    op === "rename-window" ||
+    op === "destroy" ||
+    op === "close-block"
+  ) {
+    const renaming = op === "rename" || op === "rename-window";
+    const naming = op === "create" || renaming;
+    const label =
+      op === "create"
+        ? "New session"
+        : op === "rename-window"
+          ? "Rename tab"
+          : op === "rename"
+            ? "Rename session"
+            : op === "destroy"
+              ? "End session?"
+              : "Close pane?";
+    document.querySelector("#action-title")!.textContent = label;
+    document.querySelector("#action-description")!.textContent = naming
+      ? op === "create"
+        ? "Start a new terminal workspace."
+        : op === "rename-window"
+          ? "Choose a name for this tab."
+          : "Choose a name for this workspace."
+      : op === "destroy"
+        ? `This will end “${view?.label || "this session"}” and its running programs.`
+        : "This will close this terminal and its running program.";
+    const nameLabel = document.querySelector<HTMLElement>("#action-label")!;
+    nameLabel.hidden = !naming;
+    nameLabel.textContent =
+      op === "rename-window" ? "Tab name" : "Session name";
+    actionName.hidden = !naming;
+    actionName.disabled = !naming;
+    actionName.value =
+      op === "rename"
+        ? (view?.label ?? "")
+        : op === "rename-window"
+          ? initialName || activeWindow?.label || ""
+          : initialName;
+    const submit = document.querySelector<HTMLButtonElement>("#action-submit")!;
+    submit.textContent =
+      op === "create"
+        ? "Create session"
+        : renaming
+          ? "Save name"
+          : op === "destroy"
+            ? "End session"
+            : "Close pane";
+    submit.classList.toggle("danger", !naming);
+    const targetSession = sessionId;
+    pendingAction = () =>
+      void act(op, {
+        session: targetSession,
+        block,
+        ...(op === "rename-window" ? { window } : {}),
+        ...(naming ? { label: actionName.value.trim() } : {}),
+      });
+    actionDialog.showModal();
+    if (naming) {
+      actionName.focus();
+      actionName.select();
+    } else
+      actionDialog.querySelector<HTMLButtonElement>("[data-dismiss]")!.focus();
+    return;
+  }
+  if (op === "move-pane-to-tab" && block && view && activeWindow) {
+    const ownerWindow =
+      view.windows.find((entry) =>
+        entry.layers.some((layer) =>
+          layer.blocks?.some((item) => item.block_id === block),
+        ),
+      ) ?? activeWindow;
+    movePicker = {
+      block,
+      session: sessionId,
+      window: ownerWindow.window_id,
+      revision: view.revision,
+    };
     openChooser("move-pane");
   } else if (op === "move-block-to-new-tab" && block) {
     void act(op, { block, layout_revision: view?.revision });
   } else if (op === "zoom-block" && block) {
     void act(op, { block, layout_revision: view?.revision });
   } else if (op === "split-right" || op === "split-down") {
-    void act("split", { block, direction: op === "split-right" ? "horizontal" : "vertical" });
+    void act("split", {
+      block,
+      direction: op === "split-right" ? "horizontal" : "vertical",
+    });
   } else void act(op);
 }
 
@@ -821,11 +1256,30 @@ function swapDirection(direction: Direction) {
   const other = neighbour(window, block, direction);
   if (!other) return;
   chooser.close();
-  void act("swap-blocks", { block, other_block: other, layout_revision: view.revision });
+  void act("swap-blocks", {
+    block,
+    other_block: other,
+    layout_revision: view.revision,
+  });
 }
 
-type Choice = { label: string; glyph: string; run: () => void; current?: boolean; hint?: string; keys?: string; danger?: boolean; disabled?: boolean };
-const arrows: Record<Direction, string> = { Left: "←", Right: "→", Up: "↑", Down: "↓" };
+type Choice = {
+  label: string;
+  glyph: string;
+  run: () => void;
+  current?: boolean;
+  hint?: string;
+  swatches?: readonly string[];
+  keys?: string;
+  danger?: boolean;
+  disabled?: boolean;
+};
+const arrows: Record<Direction, string> = {
+  Left: "←",
+  Right: "→",
+  Up: "↑",
+  Down: "↓",
+};
 
 function renderChooser() {
   const query = filter.value.trim().toLocaleLowerCase();
@@ -833,54 +1287,243 @@ function renderChooser() {
   let choices: Choice[];
   if (chooserMode === "sessions") {
     choices = sessionList.map((session) => ({
-      label: session.label || "Shell", glyph: "terminal", current: session.session_id === sessionId,
+      label: session.label || "Shell",
+      glyph: "terminal",
+      current: session.session_id === sessionId,
       hint: session.session_id === sessionId ? "Current" : undefined,
-      run: () => { chooser.close(); selectSession(session.session_id); void refresh(); },
-    }));
-  } else if (chooserMode === "move-pane") {
-    const source = movePicker;
-    choices = source && source.session === sessionId ? (view?.windows ?? []).filter(window => window.window_id !== source.window).map(window => ({
-      label: window.label, glyph: "terminal", disabled: !workspaceReady || source.revision !== view?.revision,
       run: () => {
         chooser.close();
-        void act("move-block", { session: source.session, block: source.block, anchor_block: window.focused_block_id,
-          direction: "horizontal", side: "after", layout_revision: source.revision });
+        selectSession(session.session_id);
+        void refresh();
       },
-    })) : [];
+    }));
+  } else if (chooserMode === "themes") {
+    const systemTheme = resolveWorkspaceTheme("auto", appearance.matches);
+    choices = [
+      {
+        label: "System (GitHub Light / Dark)",
+        glyph: "theme",
+        current: themePreference === "auto",
+        hint:
+          themePreference === "auto"
+            ? `Active · ${systemTheme.label}`
+            : systemTheme.label,
+        swatches: [
+          systemTheme.surface,
+          systemTheme.accent,
+          systemTheme.terminal.green,
+          systemTheme.terminal.yellow,
+          systemTheme.terminal.red,
+        ],
+        run: () => {
+          chooser.close();
+          chooseTheme("auto");
+        },
+      },
+      ...WORKSPACE_THEMES.map((theme) => {
+        const pair = getWorkspaceTheme(theme.complement);
+        return {
+          label: theme.label,
+          glyph: "theme",
+          current: themePreference === theme.id,
+          hint: `${theme.appearance === "dark" ? "Dark" : "Light"}${pair ? ` · pairs with ${pair.label}` : ""}`,
+          swatches: [
+            theme.surface,
+            theme.accent,
+            theme.terminal.green,
+            theme.terminal.yellow,
+            theme.terminal.red,
+          ],
+          run: () => {
+            chooser.close();
+            chooseTheme(theme.id);
+          },
+        };
+      }),
+    ];
+  } else if (chooserMode === "move-pane") {
+    const source = movePicker;
+    choices =
+      source && source.session === sessionId
+        ? (view?.windows ?? [])
+            .filter((window) => window.window_id !== source.window)
+            .map((window) => ({
+              label: window.label,
+              glyph: "terminal",
+              disabled: !workspaceReady || source.revision !== view?.revision,
+              run: () => {
+                chooser.close();
+                void act("move-block", {
+                  session: source.session,
+                  block: source.block,
+                  anchor_block: window.focused_block_id,
+                  direction: "horizontal",
+                  side: "after",
+                  layout_revision: source.revision,
+                });
+              },
+            }))
+        : [];
   } else {
     choices = [
-      { label: "Change session", glyph: "session", run: () => openChooser("sessions"), hint: "⌘K / Ctrl+K" },
+      {
+        label: "Change session",
+        glyph: "session",
+        run: () => openChooser("sessions"),
+        hint: "⌘K / Ctrl+K",
+      },
       { label: "New session", glyph: "plus", run: () => runCommand("create") },
-      ...(view ? [
-        { label: "New tab", glyph: "plus", run: () => runCommand("new-window") },
-        { label: "Rename tab", glyph: "terminal", run: () => runCommand("rename-window") },
-        { label: rendererChoice === 'webgpu' ? 'Use Canvas renderer (reload)' : 'Try WebGPU compositor (reload)', glyph: 'terminal', run: () => chooseRenderer(rendererChoice === 'webgpu' ? 'canvas' : 'webgpu') },
-        { label: bidiEnabled ? 'Disable RTL/BiDi (reload)' : 'Enable RTL/BiDi (reload)', glyph: 'terminal', run: chooseBidi },
-        ...(uploadsEnabled?[{label:'Upload files…',glyph:'plus',run:()=>runCommand('upload-file')}]:[]),
-        { label: "Previous prompt", glyph: "terminal", run: () => runCommand("previous-prompt") },
-        { label: "Next prompt", glyph: "terminal", run: () => runCommand("next-prompt") },
-        { label: "Export terminal as text", glyph: "terminal", run: () => runCommand("export-text") },
-        { label: "Export terminal as HTML", glyph: "terminal", run: () => runCommand("export-html") },
-        { label: "Export terminal as VT", glyph: "terminal", run: () => runCommand("export-vt") },
-        { label: "Rename session", glyph: "session", run: () => runCommand("rename") },
-        { label: "End session", glyph: "close", run: () => runCommand("destroy"), danger: true },
-      ] : []),
-      ...(activeWindow?.focused_block_id ? [
-        { label: "Zoom Pane", glyph: activeWindow.zoomed_block_id ? "restore" : "zoom", run: () => runCommand("zoom-block"), hint: "⇧⌘↵", keys: "Shift+Meta+Enter" },
-        { label: "Move Pane to Tab…", glyph: "terminal", run: () => runCommand("move-pane-to-tab"), disabled: (view?.windows.length ?? 0) < 2 },
-        { label: "Move Pane to New Tab", glyph: "plus", run: () => runCommand("move-block-to-new-tab") },
-        ...directions.map(direction => ({ label: `Move Pane ${direction}`, glyph: "terminal",
-          hint: `⌥⇧⌘${arrows[direction]}`, keys: `Alt+Shift+Meta+Arrow${direction}`,
-          disabled: !activeWindow || !neighbour(activeWindow, activeWindow.focused_block_id, direction),
-          run: () => swapDirection(direction),
-        })),
-        { label: "Split right", glyph: "right", run: () => runCommand("split-right") },
-        { label: "Split down", glyph: "down", run: () => runCommand("split-down") },
-        { label: "Close pane", glyph: "close", run: () => runCommand("close-block"), danger: true },
-      ] : []),
+      {
+        label: "Change theme…",
+        glyph: "theme",
+        hint:
+          themePreference === "auto"
+            ? `System · ${activeTheme.label}`
+            : activeTheme.label,
+        run: () => openChooser("themes"),
+      },
+      {
+        label: `Switch to ${getWorkspaceTheme(activeTheme.complement)?.label ?? "complement"}`,
+        glyph: "theme",
+        hint: activeTheme.appearance === "dark" ? "Light" : "Dark",
+        run: () => {
+          chooser.close();
+          chooseTheme(activeTheme.complement);
+        },
+      },
+      ...(view
+        ? [
+            {
+              label: "New tab",
+              glyph: "plus",
+              run: () => runCommand("new-window"),
+            },
+            {
+              label: "Rename tab",
+              glyph: "terminal",
+              run: () => runCommand("rename-window"),
+            },
+            {
+              label:
+                rendererChoice === "webgpu"
+                  ? "Use Canvas renderer (reload)"
+                  : "Try WebGPU compositor (reload)",
+              glyph: "terminal",
+              run: () =>
+                chooseRenderer(
+                  rendererChoice === "webgpu" ? "canvas" : "webgpu",
+                ),
+            },
+            {
+              label: bidiEnabled
+                ? "Disable RTL/BiDi (reload)"
+                : "Enable RTL/BiDi (reload)",
+              glyph: "terminal",
+              run: chooseBidi,
+            },
+            ...(uploadsEnabled
+              ? [
+                  {
+                    label: "Upload files…",
+                    glyph: "plus",
+                    run: () => runCommand("upload-file"),
+                  },
+                ]
+              : []),
+            {
+              label: "Previous prompt",
+              glyph: "terminal",
+              run: () => runCommand("previous-prompt"),
+            },
+            {
+              label: "Next prompt",
+              glyph: "terminal",
+              run: () => runCommand("next-prompt"),
+            },
+            {
+              label: "Export terminal as text",
+              glyph: "terminal",
+              run: () => runCommand("export-text"),
+            },
+            {
+              label: "Export terminal as HTML",
+              glyph: "terminal",
+              run: () => runCommand("export-html"),
+            },
+            {
+              label: "Export terminal as VT",
+              glyph: "terminal",
+              run: () => runCommand("export-vt"),
+            },
+            {
+              label: "Rename session",
+              glyph: "session",
+              run: () => runCommand("rename"),
+            },
+            {
+              label: "End session",
+              glyph: "close",
+              run: () => runCommand("destroy"),
+              danger: true,
+            },
+          ]
+        : []),
+      ...(activeWindow?.focused_block_id
+        ? [
+            {
+              label: "Zoom Pane",
+              glyph: activeWindow.zoomed_block_id ? "restore" : "zoom",
+              run: () => runCommand("zoom-block"),
+              hint: "⇧⌘↵",
+              keys: "Shift+Meta+Enter",
+            },
+            {
+              label: "Move Pane to Tab…",
+              glyph: "move-tab",
+              run: () => runCommand("move-pane-to-tab"),
+            },
+            {
+              label: "Move Pane to New Tab",
+              glyph: "plus",
+              run: () => runCommand("move-block-to-new-tab"),
+            },
+            ...directions.map((direction) => ({
+              label: `Move Pane ${direction}`,
+              glyph: "terminal",
+              hint: `⌥⇧⌘${arrows[direction]}`,
+              keys: `Alt+Shift+Meta+Arrow${direction}`,
+              disabled:
+                !activeWindow ||
+                !neighbour(
+                  activeWindow,
+                  activeWindow.focused_block_id,
+                  direction,
+                ),
+              run: () => swapDirection(direction),
+            })),
+            {
+              label: "Split right",
+              glyph: "right",
+              run: () => runCommand("split-right"),
+            },
+            {
+              label: "Split down",
+              glyph: "down",
+              run: () => runCommand("split-down"),
+            },
+            {
+              label: "Close pane",
+              glyph: "close",
+              run: () => runCommand("close-block"),
+              danger: true,
+            },
+          ]
+        : []),
     ];
   }
-  choices = choices.filter((choice) => choice.label.toLocaleLowerCase().includes(query));
+  choices = choices.filter((choice) =>
+    choice.label.toLocaleLowerCase().includes(query),
+  );
   const appendChoice = (choice: Choice) => {
     const button = document.createElement("button");
     button.className = "chooser-item";
@@ -890,6 +1533,18 @@ function renderChooser() {
     const label = document.createElement("span");
     label.textContent = choice.label;
     button.append(icon(choice.glyph), label);
+    if (choice.swatches?.length) {
+      const swatches = document.createElement("span");
+      swatches.className = "theme-swatches";
+      swatches.setAttribute("aria-hidden", "true");
+      for (const color of choice.swatches) {
+        const dot = document.createElement("i");
+        dot.className = "theme-swatch";
+        dot.style.background = color;
+        swatches.append(dot);
+      }
+      button.append(swatches);
+    }
     if (choice.hint) {
       const hint = document.createElement("small");
       hint.textContent = choice.hint;
@@ -906,16 +1561,53 @@ function renderChooser() {
     const divider = document.createElement("div");
     divider.className = "chooser-divider";
     chooserItems.append(divider);
-    appendChoice({ label: query ? `Create “${filter.value.trim()}”` : "New session", glyph: "plus",
-      run: () => runCommand("create", undefined, filter.value.trim()) });
+    appendChoice({
+      label: query ? `Create “${filter.value.trim()}”` : "New session",
+      glyph: "plus",
+      run: () => runCommand("create", undefined, filter.value.trim()),
+    });
     if (!query && view) {
-      appendChoice({ label: "Rename session", glyph: "session", run: () => runCommand("rename") });
-      appendChoice({ label: "End session", glyph: "close", run: () => runCommand("destroy"), danger: true });
+      appendChoice({
+        label: "Rename session",
+        glyph: "session",
+        run: () => runCommand("rename"),
+      });
+      appendChoice({
+        label: "End session",
+        glyph: "close",
+        run: () => runCommand("destroy"),
+        danger: true,
+      });
+    }
+  } else if (chooserMode === "move-pane") {
+    const source = movePicker;
+    if (source && source.session === sessionId) {
+      if (choices.length) {
+        const divider = document.createElement("div");
+        divider.className = "chooser-divider";
+        chooserItems.append(divider);
+      }
+      const tabLabel = filter.value.trim();
+      appendChoice({
+        label: tabLabel ? `Move to new tab “${tabLabel}”` : "Move to new tab",
+        glyph: "plus",
+        disabled: !workspaceReady || source.revision !== view?.revision,
+        run: () => {
+          chooser.close();
+          void act("move-block-to-new-tab", {
+            session: source.session,
+            block: source.block,
+            ...(tabLabel ? { window_label: tabLabel } : {}),
+            layout_revision: source.revision,
+          });
+        },
+      });
     }
   } else if (!choices.length) {
     const empty = document.createElement("p");
     empty.className = "chooser-empty";
-    empty.textContent = chooserMode === "move-pane" ? "No matching tabs" : "No matching commands";
+    empty.textContent =
+      chooserMode === "themes" ? "No matching themes" : "No matching commands";
     chooserItems.append(empty);
   }
 }
@@ -923,10 +1615,40 @@ function renderChooser() {
 function openChooser(mode: typeof chooserMode) {
   if (actionDialog.open) return;
   chooserMode = mode;
-  document.querySelector("#chooser-title")!.textContent = mode === "sessions" ? "Sessions" : mode === "move-pane" ? "Move Pane to Tab…" : "Commands";
-  document.querySelector("#chooser-hint")!.textContent = mode === "sessions" ? "Select a session to resume it" : mode === "move-pane" ? "Select the destination tab" : "↑ ↓ to navigate · enter to run";
-  filter.placeholder = mode === "sessions" ? "Filter or create…" : mode === "move-pane" ? "Filter tabs…" : "Type a command…";
-  filter.setAttribute("aria-label", mode === "sessions" ? "Filter sessions" : mode === "move-pane" ? "Filter tabs" : "Filter commands");
+  document.querySelector("#chooser-title")!.textContent =
+    mode === "sessions"
+      ? "Sessions"
+      : mode === "move-pane"
+        ? "Move Pane to Tab…"
+        : mode === "themes"
+          ? "Themes"
+          : "Commands";
+  document.querySelector("#chooser-hint")!.textContent =
+    mode === "sessions"
+      ? "Select a session to resume it"
+      : mode === "move-pane"
+        ? "Select a destination tab or move to a new tab"
+        : mode === "themes"
+          ? "Select a paired Kintsugi palette"
+          : "↑ ↓ to navigate · enter to run";
+  filter.placeholder =
+    mode === "sessions"
+      ? "Filter or create…"
+      : mode === "move-pane"
+        ? "Filter tabs or name a new tab…"
+        : mode === "themes"
+          ? "Filter themes…"
+          : "Type a command…";
+  filter.setAttribute(
+    "aria-label",
+    mode === "sessions"
+      ? "Filter sessions"
+      : mode === "move-pane"
+        ? "Filter tabs"
+        : mode === "themes"
+          ? "Filter themes"
+          : "Filter commands",
+  );
   filter.value = "";
   renderChooser();
   if (!chooser.open) chooser.showModal();
@@ -935,13 +1657,21 @@ function openChooser(mode: typeof chooserMode) {
 
 filter.addEventListener("input", renderChooser);
 chooser.addEventListener("keydown", (event) => {
-  const buttons = [...chooserItems.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+  const buttons = [
+    ...chooserItems.querySelectorAll<HTMLButtonElement>(
+      "button:not(:disabled)",
+    ),
+  ];
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault();
     if (!buttons.length) return;
     const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
-    const next = event.key === "ArrowDown" ? (index + 1) % buttons.length :
-      (index < 0 ? buttons.length - 1 : (index - 1 + buttons.length) % buttons.length);
+    const next =
+      event.key === "ArrowDown"
+        ? (index + 1) % buttons.length
+        : index < 0
+          ? buttons.length - 1
+          : (index - 1 + buttons.length) % buttons.length;
     buttons[next]?.focus();
   } else if (event.key === "Enter" && document.activeElement === filter) {
     event.preventDefault();
@@ -955,61 +1685,143 @@ document.querySelector("#action-form")!.addEventListener("submit", (event) => {
   action?.();
 });
 for (const dialog of [chooser, actionDialog]) {
-  dialog.querySelectorAll("[data-dismiss]").forEach((button) => button.addEventListener("click", () => dialog.close()));
-  dialog.addEventListener("click", (event) => { if (event.target === dialog) {
-    const box = dialog.getBoundingClientRect();
-    if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
-  } });
-  dialog.addEventListener("close", () => { if (dialog === actionDialog) pendingAction = undefined; focusTerminal(); });
+  dialog
+    .querySelectorAll("[data-dismiss]")
+    .forEach((button) =>
+      button.addEventListener("click", () => dialog.close()),
+    );
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) {
+      const box = dialog.getBoundingClientRect();
+      if (
+        event.clientX < box.left ||
+        event.clientX > box.right ||
+        event.clientY < box.top ||
+        event.clientY > box.bottom
+      )
+        dialog.close();
+    }
+  });
+  dialog.addEventListener("close", () => {
+    if (dialog === actionDialog) pendingAction = undefined;
+    focusTerminal();
+  });
 }
-document.querySelector("#session-switcher")!.addEventListener("click", () => openChooser("sessions"));
-document.querySelector("#command-palette")!.addEventListener("click", () => openChooser("commands"));
+document
+  .querySelector("#session-switcher")!
+  .addEventListener("click", () => openChooser("sessions"));
+document
+  .querySelector("#theme-switcher")!
+  .addEventListener("click", () => openChooser("themes"));
+document
+  .querySelector("#command-palette")!
+  .addEventListener("click", () => openChooser("commands"));
 document.querySelectorAll<HTMLButtonElement>("[data-op]").forEach((button) => {
   button.addEventListener("click", () => runCommand(button.dataset.op!));
 });
-document.addEventListener("keydown", (event) => {
-  if (event.isComposing || event.keyCode === 229) return;
-  if (event.key === "Enter" && event.metaKey && event.shiftKey && !event.altKey && !event.ctrlKey &&
-      workspaceReady && activeWindow?.focused_block_id && !chooser.open && !actionDialog.open && searchBar.hidden) {
-    event.preventDefault();
-    event.stopPropagation();
-    if (!event.repeat) runCommand("zoom-block");
-    return;
-  }
-  if (event.metaKey && event.altKey && event.shiftKey && !event.ctrlKey && event.key.startsWith("Arrow") &&
-      workspaceReady && !chooser.open && !actionDialog.open && searchBar.hidden) {
-    const direction = directions.find(item => event.key === "Arrow" + item);
-    if (direction) {
+document.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (
+      event.key === "Enter" &&
+      event.metaKey &&
+      event.shiftKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      workspaceReady &&
+      activeWindow?.focused_block_id &&
+      !chooser.open &&
+      !actionDialog.open &&
+      searchBar.hidden
+    ) {
       event.preventDefault();
       event.stopPropagation();
-      if (!event.repeat) swapDirection(direction);
+      if (!event.repeat) runCommand("zoom-block");
       return;
     }
-  }
-  if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
-  const key = event.key.toLowerCase();
-  if(key==='f'&&!event.shiftKey&&!chooser.open&&!actionDialog.open){event.preventDefault();event.stopPropagation();openSearch();return;}
-  if ((key === "k" && !event.shiftKey) || (key === "p" && event.shiftKey)) {
-    event.preventDefault();
-    event.stopPropagation();
-    openChooser(key === "k" ? "sessions" : "commands");
-  }
-}, true);
+    if (
+      event.metaKey &&
+      event.altKey &&
+      event.shiftKey &&
+      !event.ctrlKey &&
+      event.key.startsWith("Arrow") &&
+      workspaceReady &&
+      !chooser.open &&
+      !actionDialog.open &&
+      searchBar.hidden
+    ) {
+      const direction = directions.find((item) => event.key === "Arrow" + item);
+      if (direction) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) swapDirection(direction);
+        return;
+      }
+    }
+    if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+    const key = event.key.toLowerCase();
+    if (key === "f" && !event.shiftKey && !chooser.open && !actionDialog.open) {
+      event.preventDefault();
+      event.stopPropagation();
+      openSearch();
+      return;
+    }
+    if ((key === "k" && !event.shiftKey) || (key === "p" && event.shiftKey)) {
+      event.preventDefault();
+      event.stopPropagation();
+      openChooser(key === "k" ? "sessions" : "commands");
+    }
+  },
+  true,
+);
 appearance.addEventListener("change", () => {
-  for (const pane of panes.values()) pane.terminal?.setTheme(terminalTheme());
+  if (themePreference === "auto") syncTheme("auto");
 });
+window.addEventListener("storage", (event) => {
+  if (event.key === themeStorageKey) syncTheme(loadThemePreference());
+});
+syncTheme(themePreference);
 
-const paneDrag = installPaneDrag(workspace, windows, () => !workspaceReady || dragging || acting || !view || !activeWindow ? undefined : {
-  session: sessionId, revision: view.revision, active: activeWindow.window_id, windows: view.windows, titles: view.terminal_metadata,
-}, start => workspaceReady && !acting && !dragging && start.session === sessionId && start.revision === view?.revision,
-(start, block, target) => {
-  const { op, ...fields } = target;
-  void act(op, { ...fields, block, session: start.session, layout_revision: start.revision });
-});
+const paneDrag = installPaneDrag(
+  workspace,
+  windows,
+  () =>
+    !workspaceReady || dragging || acting || !view || !activeWindow
+      ? undefined
+      : {
+          session: sessionId,
+          revision: view.revision,
+          active: activeWindow.window_id,
+          windows: view.windows,
+          titles: view.terminal_metadata,
+        },
+  (start) =>
+    workspaceReady &&
+    !acting &&
+    !dragging &&
+    start.session === sessionId &&
+    start.revision === view?.revision,
+  (start, block, target) => {
+    const { op, ...fields } = target;
+    void act(op, {
+      ...fields,
+      block,
+      session: start.session,
+      layout_revision: start.revision,
+    });
+  },
+);
 
 render();
 showWorkspaceStatus("Loading workspace…");
 void refresh();
-setInterval(() => { if (!document.hidden) void refresh(); }, 1500);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) void refresh(true); });
-window.addEventListener("pageshow", event => { if (event.persisted) void refresh(true); });
+setInterval(() => {
+  if (!document.hidden) void refresh();
+}, 1500);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) void refresh(true);
+});
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) void refresh(true);
+});
