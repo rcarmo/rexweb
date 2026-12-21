@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1 — 2026-12-21
+
+- Generate embedded web assets before Go linting so `make check` passes from a clean checkout and release verification does not depend on local build output.
+
 ## 0.5.0 — 2026-12-21
 
 - Fix terminal copy and paste for mouse selection, keyboard shortcuts and OSC 52, including Pi-like full-screen apps. Plain `Ctrl+C` clears a copied selection before a later press sends an interrupt.

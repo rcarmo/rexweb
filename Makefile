@@ -20,7 +20,7 @@ fmt-check:
 	cd web && bun run fmt:check
 	bun fmt --no-script --check scripts tests
 
-lint:
+lint: build-web
 	go vet ./...
 	cd web && bun run lint
 	bun lint --no-script --quiet scripts tests
