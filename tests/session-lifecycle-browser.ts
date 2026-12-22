@@ -5,6 +5,7 @@ import { connect, type Socket } from "node:net";
 import { join, resolve } from "node:path";
 import {
   chromium,
+  firefox,
   webkit,
   type Browser,
   type BrowserType,
@@ -302,6 +303,10 @@ export async function checkSessionLifecycle(
 
 if (import.meta.main)
   await checkSessionLifecycle(
-    Bun.argv[2] === "webkit" ? webkit : chromium,
+    Bun.argv[2] === "webkit"
+      ? webkit
+      : Bun.argv[2] === "firefox"
+        ? firefox
+        : chromium,
     true,
   );

@@ -366,6 +366,24 @@ export async function checkRenderer(page: Page) {
         .getImageData(3, 3, 1, 1).data;
       return pixel[2] === 255 && pixel[0] === 0;
     });
+    // Multi-chunk f=100 PNG without explicit s=/v= dimensions (Pi TUI format).
+    const greenPng =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC";
+    await page.evaluate((b64) => {
+      const term = (window as any).rendererTerm;
+      term.reset();
+      term.write(
+        `\x1b[?25l\x1b_Ga=T,f=100,q=2,i=2,c=2,r=2,C=1,z=1,m=1;${b64.slice(0, 44)}\x1b\\\x1b_Gm=0;${b64.slice(44)}\x1b\\`,
+      );
+    }, greenPng);
+    await page.waitForFunction(() => {
+      const term = (window as any).rendererTerm;
+      const pixel = term.renderer
+        .getCanvas()
+        .getContext("2d")
+        .getImageData(3, 3, 1, 1).data;
+      return pixel[1] === 255 && pixel[0] === 0 && pixel[2] === 0;
+    });
     await page.evaluate(() => (window as any).rendererTerm.dispose());
     console.log(
       "Renderer browser checks passed: held frames, echo guard, timeout, canvas recovery, SGR wheel and balanced-link activation.",

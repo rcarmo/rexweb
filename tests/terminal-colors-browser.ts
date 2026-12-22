@@ -258,6 +258,139 @@ export async function checkTerminalColors(page: Page, origin: string) {
       "persisted Kintsugi theme did not survive reload",
     );
 
+    // Exercise a >8 MiB live burst (client write staging + live browser pacing),
+    // multiple 1920x1080 f=100 PNGs (>24 MiB decoded RGBA across Pi-style a=d,d=a
+    // + a=p cached redraws), history ring truncation, workspace tab switching,
+    // viewer takeover, and placement-only SIGWINCH redraws.
+    const greenPng =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC";
+    let burstSocketCloses = 0;
+    const onBurstSocket = (
+      socket: import("../web/node_modules/playwright").WebSocket,
+    ) => {
+      if (new URL(socket.url()).searchParams.get("block") !== block) return;
+      socket.on("close", () => burstSocketCloses++);
+    };
+    page.on("websocket", onBurstSocket);
+    const pyProgram = Buffer.from(
+      [
+        "import base64, os, signal, struct, sys, zlib",
+        `green = b"${greenPng}"`,
+        "def make_png(w, h, r, g, b):",
+        '    raw = (b"\\x00" + bytes([r, g, b]) * w) * h',
+        "    def ck(t, d):",
+        '        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)',
+        '    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)',
+        '    return base64.b64encode(b"\\x89PNG\\r\\n\\x1a\\n" + ck(b"IHDR", ihdr) + ck(b"IDAT", zlib.compress(raw, 1)) + ck(b"IEND", b""))',
+        "def send_kitty(hdr, b64):",
+        "    out = bytearray()",
+        "    for off in range(0, len(b64), 4096):",
+        "        part = b64[off:off+4096]",
+        "        more = 1 if off + 4096 < len(b64) else 0",
+        "        if off == 0:",
+        '            out += b"\\033_G" + hdr + f",m={more};".encode() + part + b"\\033\\\\"',
+        "        else:",
+        '            out += f"\\033_Gm={more};".encode() + part + b"\\033\\\\"',
+        "    mv = memoryview(out)",
+        "    while mv:",
+        "        mv = mv[os.write(1, mv):]",
+        "def on_winch(sig, frame):",
+        '    os.write(1, b"\\033[6;1H\\033_Ga=p,q=2,i=21,c=3,r=2,C=1,z=1\\033\\\\\\033]0;KITTY-WINCH\\007")',
+        "signal.signal(signal.SIGWINCH, on_winch)",
+        'os.write(1, b"\\033[?1049h\\033[?7l\\033[?25l\\033[2J\\033[H")',
+        'os.write(1, b"\\033_Ga=t,f=100,q=2,i=21,m=1;" + green[:44] + b"\\033\\\\\\033_Gm=0;" + green[44:] + b"\\033\\\\")',
+        'os.write(1, b"\\033[?2026h\\033[1;1H")',
+        'send_kitty(b"a=T,f=100,q=2,i=101,c=3,r=2,C=1,z=1", make_png(1920, 1080, 255, 0, 0))',
+        'os.write(1, b"\\033_Ga=d,d=a,q=2\\033\\\\\\033[1;1H")',
+        'send_kitty(b"a=T,f=100,q=2,i=102,c=3,r=2,C=1,z=1", make_png(1920, 1080, 0, 0, 255))',
+        'os.write(1, b"\\033_Ga=d,d=a,q=2\\033\\\\\\033[1;1H")',
+        'send_kitty(b"a=T,f=100,q=2,i=103,c=3,r=2,C=1,z=1", make_png(1920, 1080, 255, 255, 0))',
+        'os.write(1, b"\\033_Ga=d,d=a,q=2\\033\\\\\\033[1;1H\\033_Ga=p,q=2,i=101,c=3,r=2,C=1,z=1\\033\\\\\\033[?2026l")',
+        'os.write(1, b"\\033[12;1H")',
+        'chunk = b"." * 32768',
+        "for _ in range(280):",
+        "    os.write(1, chunk)",
+        'os.write(1, b"\\033]0;KITTY-AGED\\007")',
+        "for line in sys.stdin:",
+        '    if line.strip() == "quit":',
+        "        break",
+        'os.write(1, b"\\033[?7h\\033[?25h\\033[?1049l\\033]0;\\007")',
+      ].join("\n"),
+    ).toString("base64");
+    try {
+      await terminal.click();
+      await page.keyboard.press("Control+u");
+      await page.keyboard.insertText(
+        `python3 -c "import base64; exec(base64.b64decode('${pyProgram}'))"`,
+      );
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(
+        () =>
+          document.querySelector(".pane-label")?.textContent === "KITTY-AGED",
+        undefined,
+        { timeout: 15000 },
+      );
+      await waitForImage();
+      assert.equal(
+        burstSocketCloses,
+        0,
+        "Live WebSocket dropped during >8 MiB output burst",
+      );
+    } finally {
+      page.off("websocket", onBurstSocket);
+    }
+
+    // Switching workspace tabs unmounts and rebuilds WebTerminal; verify both
+    // the 1080p i=101 placement (without SIGWINCH re-placing i=101) and cached
+    // i=21 survive a tab round-trip.
+    await page.getByRole("button", { name: "New tab", exact: true }).click();
+    await page.waitForFunction(
+      () => document.querySelectorAll(".window-tab").length === 2,
+    );
+    await page.locator(".window-tab").first().click();
+    await page
+      .locator(`[data-block="${block}"] .webterm-terminal.-connected`)
+      .waitFor();
+    await waitForImage();
+
+    const peerContext = await page.context().browser()!.newContext();
+    try {
+      const peer = await peerContext.newPage();
+      await peer.goto(page.url());
+      await peer.getByRole("button", { name: "Take over here" }).click();
+      await peer.waitForFunction(
+        () => {
+          if (
+            document.querySelector(".pane-label")?.textContent !== "KITTY-WINCH"
+          )
+            return false;
+          const canvas = document.querySelector<HTMLCanvasElement>(
+            ".webterm-terminal canvas",
+          );
+          if (!canvas) return false;
+          const pixels = canvas
+            .getContext("2d")!
+            .getImageData(0, 0, canvas.width, canvas.height).data;
+          let red = 0;
+          let green = 0;
+          for (let i = 0; i < pixels.length; i += 4) {
+            if (pixels[i] > 240 && pixels[i + 1] < 10 && pixels[i + 2] < 10)
+              red++;
+            if (pixels[i] < 10 && pixels[i + 1] > 240 && pixels[i + 2] < 10)
+              green++;
+          }
+          return red > 20 && green > 20;
+        },
+        undefined,
+        { timeout: 15000 },
+      );
+      await peer.locator(`[data-block="${block}"] .webterm-terminal`).click();
+      await peer.keyboard.insertText("quit");
+      await peer.keyboard.press("Enter");
+    } finally {
+      await peerContext.close();
+    }
+
     // Unsupported legacy theme names in storage are rejected back to System.
     await page.evaluate(() => {
       const key = `rexweb:theme:${new URL(document.baseURI).pathname}`;

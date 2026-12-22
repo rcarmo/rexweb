@@ -319,6 +319,7 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 		if writeBinary(ws, a.replay[start:min(start+frameBytes, len(a.replay))]) != nil {
 			return
 		}
+		p.noteBrowserProgress(a.wake)
 	}
 	offset = a.Offset + int64(len(a.replay))
 	a.replay = nil
@@ -327,6 +328,18 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.screen = nil
+		p.noteBrowserProgress(a.wake)
+	}
+	if len(a.kitty) > 0 {
+		const kittyFrameBytes = 256 << 10
+		for start := 0; start < len(a.kitty); start += kittyFrameBytes {
+			chunk := string(a.kitty[start:min(start+kittyFrameBytes, len(a.kitty))])
+			if writeJSON(ws, "kitty", chunk) != nil {
+				return
+			}
+			p.noteBrowserProgress(a.wake)
+		}
+		a.kitty = nil
 	}
 	if a.exited {
 		sendExit(ws)

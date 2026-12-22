@@ -16,7 +16,12 @@ import (
 	"github.com/tetratelabs/wazero/api"
 )
 
-const MaxCapture = 4 << 20
+const (
+	MaxCapture             = 4 << 20
+	KittyImageStorageLimit = 96 << 20
+	defaultCellWidth       = 9
+	defaultCellHeight      = 18
+)
 
 var ErrCaptureLimit = errors.New("capture exceeds 4 MiB")
 
@@ -36,7 +41,7 @@ func NewEngine(ctx context.Context, wasm []byte) (*Engine, error) {
 	// timeout context, and close-on-done tore the module down and re-instantiated
 	// it on every PTY read (recompiling/allocating per feed). Lifecycle is owned
 	// explicitly by State.Close/Engine.Close instead.
-	config := wazero.NewRuntimeConfig().WithCompilationCache(cache).WithMemoryLimitPages(1024)
+	config := wazero.NewRuntimeConfig().WithCompilationCache(cache).WithMemoryLimitPages(3072)
 	warm := wazero.NewRuntimeWithConfig(ctx, config)
 	if _, err := warm.CompileModule(ctx, wasm); err != nil {
 		warm.Close(ctx)
@@ -129,6 +134,12 @@ type State struct {
 	info                              Info
 	records                           map[string]Status
 	functions                         map[string]api.Function
+	kittyIDs                          []uint32
+	kittyCache                        map[uint32]kittyCachedUpload
+	kittyCacheBytes                   int
+	kittyHead                         [256]byte
+	kittyLen                          int
+	kittyMode                         uint8
 	closed                            bool
 }
 
@@ -148,6 +159,11 @@ func (e *Engine) NewTerminal(ctx context.Context, cols, rows uint32) (_ *State, 
 		s.records = make(map[string]Status)
 		s.info.Prompts = nil
 		s.info.Title = ""
+		s.kittyIDs = nil
+		clear(s.kittyCache)
+		s.kittyCacheBytes = 0
+		s.kittyLen = 0
+		s.kittyMode = 0
 		s.dirtyTitle = true
 		s.dirtyPWD = true
 		s.info.Revision++
@@ -174,7 +190,7 @@ func (e *Engine) NewTerminal(ctx context.Context, cols, rows uint32) (_ *State, 
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range []string{"ghostty_type_json", "ghostty_wasm_alloc", "ghostty_wasm_free", "ghostty_wasm_alloc_opaque", "ghostty_wasm_free_opaque", "ghostty_terminal_new", "ghostty_terminal_free", "ghostty_terminal_set", "ghostty_terminal_get", "ghostty_terminal_vt_write", "ghostty_terminal_resize", "ghostty_alloc", "ghostty_free", "ghostty_sys_set", "ghostty_formatter_terminal_new", "ghostty_formatter_set", "ghostty_formatter_format_buf", "ghostty_formatter_free"} {
+	for _, name := range []string{"ghostty_type_json", "ghostty_wasm_alloc", "ghostty_wasm_free", "ghostty_wasm_alloc_opaque", "ghostty_wasm_free_opaque", "ghostty_terminal_new", "ghostty_terminal_free", "ghostty_terminal_set", "ghostty_terminal_get", "ghostty_terminal_vt_write", "ghostty_terminal_resize", "ghostty_alloc", "ghostty_free", "ghostty_sys_set", "ghostty_formatter_terminal_new", "ghostty_formatter_set", "ghostty_formatter_format_buf", "ghostty_formatter_free", "ghostty_kitty_graphics_get", "ghostty_kitty_graphics_image", "ghostty_kitty_graphics_image_get", "ghostty_kitty_graphics_placement_iterator_new", "ghostty_kitty_graphics_placement_iterator_free", "ghostty_kitty_graphics_placement_next", "ghostty_kitty_graphics_placement_get", "ghostty_kitty_graphics_placement_render_info"} {
 		fn := s.module.ExportedFunction(name)
 		if fn == nil {
 			return nil, fmt.Errorf("missing Ghostty export %s", name)
@@ -206,7 +222,7 @@ func (e *Engine) NewTerminal(ctx context.Context, cols, rows uint32) (_ *State, 
 	if err != nil || s.terminal == 0 {
 		return nil, errors.New("Ghostty did not create a terminal")
 	}
-	for name, value := range map[string]uint64{"SCROLLBACK_MAX_BYTES": 16 << 20, "SCROLLBACK_MAX_LINES": 2000, "KITTY_IMAGE_STORAGE_LIMIT": 16 << 20} {
+	for name, value := range map[string]uint64{"SCROLLBACK_MAX_BYTES": 16 << 20, "SCROLLBACK_MAX_LINES": 2000, "KITTY_IMAGE_STORAGE_LIMIT": KittyImageStorageLimit} {
 		key, err := s.abi.value("GhosttyTerminalOption", name)
 		if err != nil {
 			return nil, err
@@ -216,6 +232,12 @@ func (e *Engine) NewTerminal(ctx context.Context, cols, rows uint32) (_ *State, 
 		if err = s.result(ctx, "ghostty_terminal_set", uint64(s.terminal), key, uint64(s.scratch)); err != nil {
 			return nil, err
 		}
+	}
+	// Seed default cell pixel geometry in Ghostty so Kitty placement render
+	// info resolves before a browser reports measured font metrics, while
+	// leaving s.cellWidth/s.cellHeight zero until explicitly reported.
+	if err = s.result(ctx, "ghostty_terminal_resize", uint64(s.terminal), uint64(cols), uint64(rows), defaultCellWidth, defaultCellHeight); err != nil {
+		return nil, err
 	}
 	compiledShim, err := s.runtime.CompileModule(ctx, callbacks)
 	if err != nil {
@@ -461,7 +483,7 @@ func (s *State) Feed(data []byte) ([]byte, error) {
 	if s.closed {
 		return nil, errors.New("VT terminal closed")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if len(data) == 0 {
 		return nil, nil
@@ -479,6 +501,7 @@ func (s *State) Feed(data []byte) ([]byte, error) {
 	}
 	s.replies = nil
 	s.callbackErr = nil
+	s.scanKittyIDs(data)
 	if _, err = s.call(ctx, "ghostty_terminal_vt_write", uint64(s.terminal), uint64(ptr), uint64(len(data))); err != nil {
 		return nil, err
 	}
@@ -599,10 +622,21 @@ func (s *State) Resize(cols, rows, cellWidth, cellHeight uint32) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := s.result(ctx, "ghostty_terminal_resize", uint64(s.terminal), uint64(cols), uint64(rows), uint64(cellWidth), uint64(cellHeight)); err != nil {
+	cw, ch := cellWidth, cellHeight
+	if cw == 0 || ch == 0 {
+		if s.cellWidth != 0 && s.cellHeight != 0 {
+			cw, ch = s.cellWidth, s.cellHeight
+		} else {
+			cw, ch = defaultCellWidth, defaultCellHeight
+		}
+	}
+	if err := s.result(ctx, "ghostty_terminal_resize", uint64(s.terminal), uint64(cols), uint64(rows), uint64(cw), uint64(ch)); err != nil {
 		return err
 	}
-	s.cols, s.rows, s.cellWidth, s.cellHeight = cols, rows, cellWidth, cellHeight
+	s.cols, s.rows = cols, rows
+	if cellWidth != 0 && cellHeight != 0 {
+		s.cellWidth, s.cellHeight = cellWidth, cellHeight
+	}
 	return nil
 }
 

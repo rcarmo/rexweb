@@ -39,6 +39,20 @@ const STDIN_BATCH_DELAY_MS = 10;
 const STDIN_BATCH_MAX_CHARS = 8192;
 /** Bound OSC 52 base64 payload buffered per clipboard write (~192 KiB decoded UTF-8). */
 const MAX_OSC52_BASE64_BYTES = 262_144;
+/** Keep ghostty-web's 8 MiB WriteQueue below its RangeError ceiling. */
+const PARSER_IN_FLIGHT_LIMIT = 4 * 1024 * 1024;
+/** Hard client staging ceiling for bursty multi-image streams or snapshots. */
+const PARSER_STAGED_LIMIT = 128 * 1024 * 1024;
+/** Desktop Kitty storage matches server VT (96 MiB > Pi's 64 MiB offscreen cache + active viewport). */
+const DESKTOP_KITTY_STORAGE_LIMIT = 96 * 1024 * 1024;
+const MOBILE_KITTY_STORAGE_LIMIT = 32 * 1024 * 1024;
+const vtTextEncoder = new TextEncoder();
+
+interface StagedWrite {
+  data: string | Uint8Array;
+  weight: number;
+  callback?: () => void;
+}
 const MODIFIER_ONLY_KEYS = new Set([
   "Control",
   "Shift",
@@ -209,6 +223,11 @@ class WebTerminal {
   private desiredCursorBlink?: boolean;
   private browserTheme?: ITheme;
   private exited = false;
+  private inFlightWriteBytes = 0;
+  private stagedWriteBytes = 0;
+  private stagedWrites: StagedWrite[] = [];
+  private stagedWriteHead = 0;
+  private writeResetEpoch = 0;
 
   private constructor(
     container: HTMLElement,
@@ -316,6 +335,7 @@ class WebTerminal {
   private initialize(): void {
     this.replaying = true;
     this.element.classList.add("-replaying");
+    this.applyKittyStorageLimit();
     this.terminal.suspend();
 
     // Fit immediately when mounted into an already laid-out pane so initial
@@ -987,7 +1007,7 @@ class WebTerminal {
     this.cancelReconnect();
     this.connectPending = true;
     const epoch = this.streamEpoch;
-    this.terminal.write("", () => {
+    this.enqueueWrite("", () => {
       if (epoch !== this.streamEpoch) return;
       this.connectPending = false;
       if (this.canConnect() && !this.socket) this.openSocket(takeover);
@@ -1152,18 +1172,14 @@ class WebTerminal {
       const bytes = new Uint8Array(data);
       if (this.liveStream) this.scanOsc52(bytes);
       const epoch = this.streamEpoch;
-      try {
-        this.terminal.write(bytes, () => {
-          if (
-            epoch === this.streamEpoch &&
-            generation === this.socketGeneration &&
-            this.streamOffset !== undefined
-          )
-            this.streamOffset += bytes.byteLength;
-        });
-      } catch {
-        this.failStream();
-      }
+      this.enqueueWrite(bytes, () => {
+        if (
+          epoch === this.streamEpoch &&
+          generation === this.socketGeneration &&
+          this.streamOffset !== undefined
+        )
+          this.streamOffset += bytes.byteLength;
+      });
       return;
     }
 
@@ -1206,7 +1222,11 @@ class WebTerminal {
           } else {
             this.fit();
           }
-          if (this.streamOffset !== undefined) this.terminal.reset();
+          if (this.streamOffset !== undefined) {
+            this.resetWriteStaging();
+            this.terminal.reset();
+            this.applyKittyStorageLimit();
+          }
           this.terminal.scrollToBottom();
         }
         this.streamOffset = stream.offset;
@@ -1222,11 +1242,11 @@ class WebTerminal {
             ]),
           ];
           if (setModes.length) {
-            this.terminal.write(`\x1b[?${setModes.join(";")}h`);
+            this.enqueueWrite(`\x1b[?${setModes.join(";")}h`);
           }
           const resetModes = stream.reset_modes ?? [];
           if (resetModes.length) {
-            this.terminal.write(`\x1b[?${resetModes.join(";")}l`);
+            this.enqueueWrite(`\x1b[?${resetModes.join(";")}l`);
           }
         }
         break;
@@ -1245,15 +1265,21 @@ class WebTerminal {
             clearRows += `\x1b[${row};1H\x1b[2K`;
           }
           clearRows += "\x1b[H";
-          this.terminal.write(clearRows);
-          this.terminal.write(snapshot);
+          this.enqueueWrite(clearRows);
+          this.enqueueWrite(snapshot);
+        }
+        break;
+      }
+      case "kitty": {
+        if (typeof payload === "string" && payload.length > 0) {
+          this.enqueueWrite(vtTextEncoder.encode(payload));
         }
         break;
       }
       case "ready": {
         this.liveStream = true;
         const epoch = this.streamEpoch;
-        this.terminal.write("", () => {
+        this.enqueueWrite("", () => {
           if (
             this.disposed ||
             epoch !== this.streamEpoch ||
@@ -1294,7 +1320,7 @@ class WebTerminal {
         this.cancelReconnect();
         this.element.classList.add("-exited");
         const exitEpoch = this.streamEpoch;
-        this.terminal.write("", () => {
+        this.enqueueWrite("", () => {
           if (this.disposed || exitEpoch !== this.streamEpoch) return;
           this.finishReplayPresentation();
           if (!document.hidden && !this.parked) {
@@ -1304,6 +1330,149 @@ class WebTerminal {
         });
         break;
       }
+    }
+  }
+
+  private applyKittyStorageLimit(): void {
+    const wasmTerm = (
+      this.terminal as unknown as {
+        wasmTerm?: { setKittyImageStorageLimit?: (bytes: number) => void };
+      }
+    ).wasmTerm;
+    wasmTerm?.setKittyImageStorageLimit?.(
+      isMobileDevice()
+        ? MOBILE_KITTY_STORAGE_LIMIT
+        : DESKTOP_KITTY_STORAGE_LIMIT,
+    );
+  }
+
+  private resetWriteStaging(): void {
+    this.writeResetEpoch++;
+    this.inFlightWriteBytes = 0;
+    this.stagedWriteBytes = 0;
+    this.stagedWrites.length = 0;
+    this.stagedWriteHead = 0;
+  }
+
+  private enqueueWrite(data: string | Uint8Array, callback?: () => void): void {
+    if (this.disposed) return;
+    const totalWeight = data.length * (typeof data === "string" ? 2 : 1);
+    if (totalWeight > PARSER_IN_FLIGHT_LIMIT) {
+      if (typeof data === "string") {
+        const unitLimit = PARSER_IN_FLIGHT_LIMIT >> 1;
+        let offset = 0;
+        while (offset < data.length && !this.disposed) {
+          let end = Math.min(data.length, offset + unitLimit);
+          if (end < data.length) {
+            const unit = data.charCodeAt(end - 1);
+            if (unit >= 0xd800 && unit <= 0xdbff) end--;
+          }
+          const done = end >= data.length ? callback : undefined;
+          this.enqueueWriteChunk(
+            data.slice(offset, end),
+            (end - offset) * 2,
+            done,
+          );
+          offset = end;
+        }
+      } else {
+        let offset = 0;
+        while (offset < data.length && !this.disposed) {
+          let end = Math.min(data.length, offset + PARSER_IN_FLIGHT_LIMIT);
+          if (end < data.length) {
+            while (
+              end > offset + 1 &&
+              end > offset + PARSER_IN_FLIGHT_LIMIT - 3 &&
+              (data[end]! & 0xc0) === 0x80
+            ) {
+              end--;
+            }
+          }
+          const done = end >= data.length ? callback : undefined;
+          this.enqueueWriteChunk(
+            data.subarray(offset, end),
+            end - offset,
+            done,
+          );
+          offset = end;
+        }
+      }
+      return;
+    }
+    this.enqueueWriteChunk(data, totalWeight, callback);
+  }
+
+  private enqueueWriteChunk(
+    data: string | Uint8Array,
+    weight: number,
+    callback?: () => void,
+  ): void {
+    if (this.disposed) return;
+    if (
+      this.stagedWriteHead >= this.stagedWrites.length &&
+      (weight === 0 ||
+        this.inFlightWriteBytes === 0 ||
+        this.inFlightWriteBytes + weight <= PARSER_IN_FLIGHT_LIMIT)
+    ) {
+      this.submitWrite(data, weight, callback);
+      return;
+    }
+    if (
+      this.inFlightWriteBytes + this.stagedWriteBytes + weight >
+      PARSER_STAGED_LIMIT
+    ) {
+      this.failStream();
+      return;
+    }
+    this.stagedWrites.push({ data, weight, callback });
+    this.stagedWriteBytes += weight;
+    this.drainStagedWrites();
+  }
+
+  private submitWrite(
+    data: string | Uint8Array,
+    weight: number,
+    callback?: () => void,
+  ): void {
+    const resetEpoch = this.writeResetEpoch;
+    this.inFlightWriteBytes += weight;
+    try {
+      this.terminal.write(data, () => {
+        if (resetEpoch === this.writeResetEpoch) {
+          this.inFlightWriteBytes = Math.max(
+            0,
+            this.inFlightWriteBytes - weight,
+          );
+        }
+        callback?.();
+        if (!this.disposed && resetEpoch === this.writeResetEpoch) {
+          this.drainStagedWrites();
+        }
+      });
+    } catch {
+      this.failStream();
+    }
+  }
+
+  private drainStagedWrites(): void {
+    while (this.stagedWriteHead < this.stagedWrites.length && !this.disposed) {
+      const next = this.stagedWrites[this.stagedWriteHead]!;
+      if (
+        next.weight > 0 &&
+        this.inFlightWriteBytes > 0 &&
+        this.inFlightWriteBytes + next.weight > PARSER_IN_FLIGHT_LIMIT
+      ) {
+        break;
+      }
+      this.stagedWrites[this.stagedWriteHead] =
+        undefined as unknown as StagedWrite;
+      this.stagedWriteHead++;
+      this.stagedWriteBytes = Math.max(0, this.stagedWriteBytes - next.weight);
+      if (this.stagedWriteHead >= this.stagedWrites.length) {
+        this.stagedWrites.length = 0;
+        this.stagedWriteHead = 0;
+      }
+      this.submitWrite(next.data, next.weight, next.callback);
     }
   }
 
@@ -1318,7 +1487,9 @@ class WebTerminal {
     this.streamEpoch++;
     this.streamOffset = undefined;
     this.pendingStdin = "";
+    this.resetWriteStaging();
     this.terminal.reset();
+    this.applyKittyStorageLimit();
     if (this.socket) this.dropSocket(this.socket);
     else this.scheduleReconnect();
   }
@@ -1831,6 +2002,7 @@ class WebTerminal {
     this.socket?.close();
     this.socket = null;
     this.messageQueue.length = 0;
+    this.resetWriteStaging();
     // Remove all tracked event listeners
     for (const { target, type, handler, options } of this.boundHandlers) {
       target.removeEventListener(type, handler, options);

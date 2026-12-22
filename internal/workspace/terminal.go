@@ -19,7 +19,11 @@ import (
 	"rexweb/internal/vt"
 )
 
-const historyBytes = 512 << 10
+const (
+	historyBytes            = 512 << 10
+	liveBrowserHighWater    = historyBytes - (64 << 10)
+	liveBrowserStallTimeout = 2 * time.Second
+)
 
 type pane struct {
 	id      string
@@ -29,21 +33,24 @@ type pane struct {
 	owner   string // Protected by Store.mu.
 	inputMu sync.Mutex
 
-	mu       sync.Mutex
-	history  []byte
-	end      int64
-	updates  chan paneUpdate // Native viewers need ordered output and resize events.
-	browser  chan struct{}   // Browser writers pull bytes from history on wakeup.
-	consumer string
-	vt       terminalModes
-	state    *vt.State
-	stateErr error
-	blobs    map[uint32]captureBlob
-	nextBlob uint32
-	exitCode int
-	size     pty.Winsize
-	lagging  bool
-	finished bool
+	mu              sync.Mutex
+	history         []byte
+	end             int64
+	updates         chan paneUpdate // Native viewers need ordered output and resize events.
+	browser         chan struct{}   // Browser writers pull bytes from history on wakeup.
+	browserDrain    chan struct{}   // Wakes PTY pacing when the live browser advances or detaches.
+	browserOffset   int64
+	browserProgress time.Time
+	consumer        string
+	vt              terminalModes
+	state           *vt.State
+	stateErr        error
+	blobs           map[uint32]captureBlob
+	nextBlob        uint32
+	exitCode        int
+	size            pty.Winsize
+	lagging         bool
+	finished        bool
 
 	browserSocket *websocket.Conn
 
@@ -68,6 +75,7 @@ type attachment struct {
 	ResetModes []uint16 `json:"reset_modes,omitempty"`
 	replay     []byte
 	screen     []byte
+	kitty      []byte
 	live       chan paneUpdate
 	wake       chan struct{}
 	size       pty.Winsize
@@ -154,7 +162,7 @@ func startPane(sandbox Sandbox, shell string, engine *vt.Engine, sessionID, cust
 		return nil, err
 	}
 
-	p := &pane{id: blockID, label: strings.TrimSpace(customLabel), file: file, process: cmd.Process, history: make([]byte, historyBytes), state: state, size: pty.Winsize{Cols: 80, Rows: 24}}
+	p := &pane{id: blockID, label: strings.TrimSpace(customLabel), file: file, process: cmd.Process, history: make([]byte, historyBytes), browserDrain: make(chan struct{}, 1), state: state, size: pty.Winsize{Cols: 80, Rows: 24}}
 	wait := make(chan int, 1)
 	go func() {
 		cmd.Wait()
@@ -167,6 +175,7 @@ func startPane(sandbox Sandbox, shell string, engine *vt.Engine, sessionID, cust
 	go func() {
 		buf := make([]byte, 16<<10)
 		for {
+			p.paceLiveBrowser()
 			n, err := p.file.Read(buf)
 			if n > 0 {
 				p.publish(buf[:n])
@@ -311,11 +320,95 @@ func (p *pane) replaceBrowser(offset int64, ws *websocket.Conn) (attachment, *we
 	}
 	old := p.browserSocket
 	p.browser, p.browserSocket = nil, nil
+	wakeViewer(p.browserDrain)
 	a := p.attachLocked(offset, "", true)
 	if a.wake != nil {
 		p.browserSocket = ws
 	}
 	return a, old, nil
+}
+
+// trimDanglingAPC skips the remainder of an ST-terminated escape string when
+// history truncation starts mid-chunk, plus any immediately following orphaned
+// Kitty multi-chunk continuation frames (\x1b_Gm=1/0;...\x1b\\ without a=/i=/f=).
+func trimDanglingAPC(replay []byte) int {
+	pos := 0
+	limit := min(len(replay), 8192)
+	for i := range limit {
+		b := replay[i]
+		if b == 0x1b {
+			if i > 0 && i+1 < len(replay) && replay[i+1] == '\\' {
+				pos = i + 2
+			}
+			break
+		}
+		if b < 0x20 || b > 0x7e {
+			break
+		}
+	}
+	for pos+5 < len(replay) && replay[pos] == 0x1b && replay[pos+1] == '_' && replay[pos+2] == 'G' {
+		hStart := pos + 3
+		hEnd := -1
+		hLimit := min(len(replay), hStart+64)
+		for i := hStart; i < hLimit; i++ {
+			if replay[i] == ';' || replay[i] == 0x1b {
+				hEnd = i
+				break
+			}
+			if replay[i] < 0x20 || replay[i] > 0x7e {
+				break
+			}
+		}
+		if hEnd < 0 || !isOrphanKittyContinuation(replay[hStart:hEnd]) {
+			break
+		}
+		nextPos := -1
+		cLimit := min(len(replay), pos+8192)
+		for i := hEnd; i < cLimit; i++ {
+			b := replay[i]
+			if b == 0x1b {
+				if i+1 < len(replay) && replay[i+1] == '\\' {
+					nextPos = i + 2
+				}
+				break
+			}
+			if b < 0x20 || b > 0x7e {
+				break
+			}
+		}
+		if nextPos < 0 {
+			break
+		}
+		pos = nextPos
+	}
+	return pos
+}
+
+func isOrphanKittyContinuation(header []byte) bool {
+	hasMore := false
+	for len(header) > 0 {
+		part := header
+		for i, b := range header {
+			if b == ',' {
+				part, header = header[:i], header[i+1:]
+				goto check
+			}
+		}
+		header = nil
+	check:
+		if len(part) < 2 || part[1] != '=' {
+			continue
+		}
+		switch part[0] {
+		case 'a', 'i', 'I', 'f', 't', 's', 'v':
+			return false
+		case 'm':
+			if len(part) == 3 && (part[2] == '0' || part[2] == '1') {
+				hasMore = true
+			}
+		}
+	}
+	return hasMore
 }
 
 func (p *pane) attachLocked(offset int64, consumer string, browser bool) attachment {
@@ -326,6 +419,12 @@ func (p *pane) attachLocked(offset int64, consumer string, browser bool) attachm
 	}
 	replay := make([]byte, p.end-offset)
 	p.copyHistory(replay, offset)
+	if browser && reset && oldest > 0 {
+		if trim := trimDanglingAPC(replay); trim > 0 {
+			offset += int64(trim)
+			replay = replay[trim:]
+		}
+	}
 	a := attachment{Offset: offset, Reset: reset, replay: replay, exited: p.finished, size: p.size}
 	if browser && reset {
 		a.Cols, a.Rows = int(p.size.Cols), int(p.size.Rows)
@@ -345,12 +444,24 @@ func (p *pane) attachLocked(offset int64, consumer string, browser bool) attachm
 				a.screen, _ = p.state.ScreenSnapshot()
 			}
 		}
+		if oldest > 0 {
+			a.kitty, _ = p.state.KittySnapshot()
+			if !altScreen && len(a.kitty) > 0 {
+				if screen, err := p.state.ScreenSnapshot(); err == nil && len(screen) > 0 {
+					a.screen = screen
+					a.Offset = p.end
+					a.replay = nil
+				}
+			}
+		}
 		a.truncated = oldest > 0
 	}
 	if !p.finished {
 		if browser {
 			a.wake = make(chan struct{}, 1)
 			p.browser = a.wake
+			p.browserOffset = a.Offset + int64(len(a.replay))
+			p.browserProgress = time.Now()
 		} else {
 			a.live = make(chan paneUpdate, 32)
 			p.updates, p.consumer = a.live, consumer
@@ -382,10 +493,56 @@ func (p *pane) redrawTruncatedBrowser(a attachment) {
 }
 
 func wakeViewer(wake chan struct{}) {
+	if wake == nil {
+		return
+	}
 	select {
 	case wake <- struct{}{}:
 	default:
 	}
+}
+
+// paceLiveBrowser keeps a multi-megabyte burst (such as inline Kitty PNGs) from
+// wrapping the 512 KiB history ring ahead of an actively draining WebSocket.
+// A stalled viewer that stops advancing is bounded by liveBrowserStallTimeout
+// so a frozen peer cannot block the PTY indefinitely.
+func (p *pane) paceLiveBrowser() {
+	p.mu.Lock()
+	if p.browser == nil || p.finished || p.end-p.browserOffset < liveBrowserHighWater || time.Since(p.browserProgress) >= liveBrowserStallTimeout {
+		p.mu.Unlock()
+		return
+	}
+	p.mu.Unlock()
+
+	timer := time.NewTimer(25 * time.Millisecond)
+	defer timer.Stop()
+	for {
+		select {
+		case <-p.browserDrain:
+		case <-timer.C:
+		}
+		p.mu.Lock()
+		done := p.browser == nil || p.finished || p.end-p.browserOffset < liveBrowserHighWater || time.Since(p.browserProgress) >= liveBrowserStallTimeout
+		p.mu.Unlock()
+		if done {
+			return
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(25 * time.Millisecond)
+	}
+}
+
+func (p *pane) noteBrowserProgress(owner chan struct{}) {
+	p.mu.Lock()
+	if owner != nil && p.browser == owner {
+		p.browserProgress = time.Now()
+	}
+	p.mu.Unlock()
 }
 
 // copyHistory is called under p.mu with a range that is still retained.
@@ -404,6 +561,11 @@ func (p *pane) readOutput(dst []byte, offset int64) (n int, more, exited, expire
 	}
 	n = int(min(int64(len(dst)), p.end-offset))
 	p.copyHistory(dst[:n], offset)
+	if n > 0 && offset+int64(n) > p.browserOffset {
+		p.browserOffset = offset + int64(n)
+		p.browserProgress = time.Now()
+		wakeViewer(p.browserDrain)
+	}
 	return n, offset+int64(n) < p.end || p.finished, n == 0 && p.finished, false
 }
 
@@ -412,6 +574,7 @@ func (p *pane) detach(a attachment) {
 	defer p.mu.Unlock()
 	if a.wake != nil && p.browser == a.wake {
 		p.browser, p.browserSocket = nil, nil
+		wakeViewer(p.browserDrain)
 	}
 	if a.live != nil && p.updates == a.live {
 		p.updates, p.consumer = nil, ""
@@ -512,6 +675,9 @@ func (p *pane) canControl(id string) bool {
 
 func (p *pane) close() {
 	p.mu.Lock()
+	p.finished = true
+	p.browser, p.browserSocket = nil, nil
+	wakeViewer(p.browserDrain)
 	p.file.Close()
 	if p.state != nil {
 		p.state.Close()
