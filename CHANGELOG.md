@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1 — 2026-12-22
+
+- Allow `-isolation host` to use a workspace inside the account home, or the home itself. With `-workspace "$HOME"` (`%h` in a systemd unit), shells receive the real `HOME` and system `TMPDIR`, rexweb creates no `.home` or `.tmp` and leaves the home's permissions unchanged. Sandbox mode still refuses workspaces that overlap the home, and now suggests `-isolation host`. Add `deploy/rexweb-user-host.service` as an example user unit for this setup.
+- Let `rexweb view` open absolute paths outside the workspace under `-isolation host`. Each such viewer serves only the file's directory and below. Sandbox refusals now name the workspace root.
+- Show inline images in Pi and similar agents. Panes now set `GHOSTTY_RESOURCES_DIR` to an empty directory under `HOME`, so tools that detect image support from the environment use the Kitty graphics protocol. `TERM_PROGRAM` stays `rex`; start a new pane for existing shells to pick it up.
+
 ## 0.6.0 — 2026-12-22
 
 - Add viewer panes (`io.github.rcarmo.rexweb.viewer.view`) for HTML with relative assets, images, SVG, video and audio with HTTP `Range`, PDF, directories and URLs. Workspace HTML runs in an opaque-origin sandboxed iframe behind per-viewer capability tokens, and watched files reload when they change.

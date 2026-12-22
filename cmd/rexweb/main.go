@@ -68,7 +68,7 @@ func main() {
 	flag.StringVar(&o.rexListen, "rex-listen", "127.0.0.1:7297", "native Rex IP:port, enabled in rex/both mode")
 	flag.StringVar(&o.socket, "session-socket", filepath.Join(run, "rexweb", "session.sock"), "absolute private local Rex Unix socket")
 	flag.StringVar(&o.shell, "shell", "/bin/sh", "absolute shell executable")
-	flag.StringVar(&o.workdir, "workspace", "", "private workspace outside account home (default: temporary directory)")
+	flag.StringVar(&o.workdir, "workspace", "", "private workspace; outside the account home unless -isolation host, which also accepts the home itself (default: temporary directory)")
 	flag.StringVar(&o.isolation, "isolation", "sandbox", "sandbox (Linux namespaces) or host (explicit full account access)")
 	flag.StringVar(&o.viewerPolicy, "viewer-policy", "trusted-url", "viewer URL policy: workspace, trusted-url, loopback-url, or any-url")
 	flag.StringVar(&o.webdir, "web-dir", "", "optional development asset directory (default: embedded frontend)")

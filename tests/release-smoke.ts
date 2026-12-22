@@ -39,6 +39,7 @@ try {
     "licenses/ghostty-web-MIT.txt",
     "licenses/three-MIT.txt",
     "deploy/rexweb.service",
+    "deploy/rexweb-user-host.service",
   ])
     assert(await Bun.file(join(bundle, path)).exists(), "missing " + path);
   assert(

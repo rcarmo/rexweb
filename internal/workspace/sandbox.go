@@ -17,9 +17,31 @@ type Sandbox struct {
 	stage  string
 	runDir string
 	host   bool
+	// accountHome is set when host mode uses the account home itself as the
+	// workspace. Shells then get the real HOME and the system TMPDIR.
+	accountHome bool
 }
 
 func (s Sandbox) Root() string { return s.root }
+
+// Host reports whether shells run with the service account's full access (-isolation host).
+func (s Sandbox) Host() bool { return s.host }
+
+// Home is the HOME given to shells: the workspace-local .home, or the account
+// home when host mode uses it as the workspace.
+func (s Sandbox) Home() string {
+	if s.accountHome {
+		return s.root
+	}
+	return filepath.Join(s.root, ".home")
+}
+
+func (s Sandbox) tmpDir() string {
+	if s.accountHome {
+		return os.TempDir()
+	}
+	return filepath.Join(s.root, ".tmp")
+}
 
 // PrepareEnvironment checks workspace permissions and verifies the shell boundary.
 func PrepareEnvironment(root, socketDir string, host bool) (Sandbox, error) {
@@ -52,7 +74,13 @@ func PrepareEnvironment(root, socketDir string, host bool) (Sandbox, error) {
 	if err != nil {
 		return Sandbox{}, err
 	}
-	if err := requireSeparate(root, home, "the workspace must be outside the account home"); err != nil {
+	// The sandbox must not expose the account home. Host-mode shells already
+	// have the account's access, so there the workspace may be the home itself
+	// or a directory inside it.
+	accountHome := false
+	if host {
+		accountHome = sameDirectory(root, home)
+	} else if err := requireSeparate(root, home, "the workspace must be outside the account home (or use -isolation host)"); err != nil {
 		return Sandbox{}, err
 	}
 	runDir, err := filepath.EvalSymlinks(socketDir)
@@ -62,12 +90,16 @@ func PrepareEnvironment(root, socketDir string, host bool) (Sandbox, error) {
 	if err := requireSeparate(root, runDir, "the workspace and session socket directory must be separate"); err != nil {
 		return Sandbox{}, err
 	}
-	for _, dir := range []string{root, filepath.Join(root, ".home"), filepath.Join(root, ".tmp")} {
-		if err := privateDirectory(dir); err != nil {
-			return Sandbox{}, err
+	sandbox := Sandbox{root: root, runDir: runDir, host: host, accountHome: accountHome}
+	// The account home keeps its own permissions and gets no .home or .tmp.
+	if !accountHome {
+		for _, dir := range []string{root, sandbox.Home(), sandbox.tmpDir()} {
+			if err := privateDirectory(dir); err != nil {
+				return Sandbox{}, err
+			}
 		}
 	}
-	if err := seedAgentSkills(filepath.Join(root, ".home")); err != nil {
+	if err := seedAgentSkills(sandbox.Home()); err != nil {
 		return Sandbox{}, err
 	}
 
@@ -78,11 +110,10 @@ func PrepareEnvironment(root, socketDir string, host bool) (Sandbox, error) {
 	probe.Close()
 	defer os.Remove(probe.Name())
 
-	stage := filepath.Join(runDir, "sandbox-root")
-	if err := privateDirectory(stage); err != nil {
+	sandbox.stage = filepath.Join(runDir, "sandbox-root")
+	if err := privateDirectory(sandbox.stage); err != nil {
 		return Sandbox{}, err
 	}
-	sandbox := Sandbox{root: root, stage: stage, runDir: runDir, host: host}
 	if host {
 		return sandbox, nil
 	}
@@ -107,6 +138,12 @@ func resolveWorkspace(path string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(parent, filepath.Base(path)), nil
+}
+
+func sameDirectory(first, second string) bool {
+	a, errA := os.Stat(first)
+	b, errB := os.Stat(second)
+	return errA == nil && errB == nil && os.SameFile(a, b)
 }
 
 func requireSeparate(first, second, message string) error {
@@ -160,7 +197,7 @@ func (s Sandbox) commandWithSession(tty, sessionID, blockID, agentSock, rexSock,
 		cmd = s.linuxCommand(tty, program, args...)
 	}
 	cmd.Dir = s.root
-	home := filepath.Join(s.root, ".home")
+	home := s.Home()
 	pathEnv := "/usr/bin:/bin:/usr/sbin:/sbin"
 	if s.host {
 		if exe, err := os.Executable(); err == nil && filepath.IsAbs(exe) {
@@ -173,7 +210,7 @@ func (s Sandbox) commandWithSession(tty, sessionID, blockID, agentSock, rexSock,
 		"PATH=" + pathEnv,
 		"HOME=" + home,
 		"ZDOTDIR=" + home,
-		"TMPDIR=" + filepath.Join(s.root, ".tmp"),
+		"TMPDIR=" + s.tmpDir(),
 		"PWD=" + s.root,
 		"SHELL=" + program,
 		"TERM=xterm-256color",
@@ -181,8 +218,15 @@ func (s Sandbox) commandWithSession(tty, sessionID, blockID, agentSock, rexSock,
 		"LANG=en_US.UTF-8",
 	}
 	if sessionID != "" && blockID != "" {
+		// The panes run Ghostty's VT with Kitty graphics, but agents such as Pi
+		// only enable inline images for terminals they recognise from the
+		// environment. Keep TERM_PROGRAM=rex for Rex parity and advertise Ghostty
+		// through an existing, empty resources directory.
+		ghostty := filepath.Join(home, ".local", "share", "rexweb", "ghostty")
+		_ = os.MkdirAll(ghostty, 0700)
 		cmd.Env = append(cmd.Env,
 			"TERM_PROGRAM=rex",
+			"GHOSTTY_RESOURCES_DIR="+ghostty,
 			"REX_SESSION="+sessionID,
 			"REX_BLOCK="+blockID,
 			"REXWEB_THREE_MODULE=./_vendor/three/three.module.js",

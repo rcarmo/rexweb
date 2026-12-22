@@ -1,0 +1,20 @@
+[Unit]
+Description=Personal Rexweb terminal service (host mode, home workspace)
+After=network.target
+
+[Service]
+Type=simple
+# Host mode: shells run as you, with your real HOME, dotfiles, tools and network.
+# systemd expands %h to your home directory and %t to $XDG_RUNTIME_DIR; it does not expand $HOME.
+ExecStart=%h/.local/bin/rexweb -mode web -isolation host -session-socket %t/rexweb/session.sock -workspace %h
+RuntimeDirectory=rexweb
+RuntimeDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+KillMode=control-group
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

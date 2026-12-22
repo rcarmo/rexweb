@@ -75,6 +75,9 @@ rexweb reload
 rexweb vendor
 ```
 
+Files must be inside the workspace. With `-isolation host`, absolute paths
+elsewhere also open; the viewer serves only that file's directory and below.
+
 You can also choose **Open viewer…** in the command palette. Workspace HTML runs
 in an opaque-origin sandboxed iframe and can import vendored `three@0.188.0`
 offline from `./_vendor/three/three.module.js` and `./_vendor/three/addons.js`
@@ -126,8 +129,10 @@ reconnects to the same session.
   in logical order. This mode does not shape Arabic letters or lay out text
   across rows. Leave it off if the terminal program handles its own layout.
 
-rexweb supports Kitty graphics. See [SPEC.md](SPEC.md#resolved-image-frames)
-for image limits and how rendering works.
+rexweb supports Kitty graphics. Panes set `GHOSTTY_RESOURCES_DIR` so that
+agents such as Pi, which detect image support from the environment, show
+images inline. See [SPEC.md](SPEC.md#resolved-image-frames) for image limits
+and how rendering works.
 
 ## Images and files
 
@@ -288,7 +293,17 @@ rexweb -mode both -isolation host -workspace /srv/private/rexweb-work
 
 **Host mode gives every connected client the service account's permissions.**
 Both modes use a limited environment and workspace-local `.home` and `.tmp`.
-They do not inherit service secrets or your usual shell startup files. rexweb
+They do not inherit service secrets or your usual shell startup files. In host
+mode the workspace may also be inside your home or be your home itself:
+
+```sh
+rexweb -isolation host -workspace "$HOME"
+```
+
+With `-workspace "$HOME"`, shells get your real `HOME` (so your usual dotfiles
+and agent settings apply), the system `TMPDIR`, and no `.home` or `.tmp`
+directories; `rexweb view` opens anything under your home. The default sandbox
+still refuses any workspace inside the account home. rexweb
 refuses to run as root. Sandbox panes share workspace files; they are not
 separate security boundaries. See [SECURITY.md](SECURITY.md).
 
@@ -313,6 +328,11 @@ account to use its private socket. Use `systemctl edit rexweb` to change
 For a personal server, install the binary at `~/.local/bin/rexweb` and
 `deploy/rexweb-user.service` as `~/.config/systemd/user/rexweb.service`. Run
 `systemctl --user enable --now rexweb`. Its workspace is `/var/tmp/rexweb-UID-work`.
+To give its shells your own home, dotfiles, tools and network instead, install
+`deploy/rexweb-user-host.service` as `~/.config/systemd/user/rexweb.service`.
+It runs `-isolation host -workspace %h`; systemd expands `%h` to your home but
+does not expand `$HOME`. It listens for the browser only; add `-mode both` if you
+also need native Rex over TCP.
 Use `loginctl enable-linger` to keep it running after logout.
 
 ## Verify and package

@@ -40,7 +40,8 @@ func TestViewerBlockConfinementRangeAndRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := New("/bin/sh", Sandbox{root: root, host: true})
+	// Sandbox isolation: viewers are confined to the workspace.
+	s := New("/bin/sh", Sandbox{root: root})
 	defer s.Close()
 	s.SetWebAssets(fstest.MapFS{
 		"static/vendor/three/three.module.js": {Data: []byte("export const REVISION = '188';")},
@@ -53,10 +54,14 @@ func TestViewerBlockConfinementRangeAndRevocation(t *testing.T) {
 	}
 	sessionID := created["session_id"].(string)
 
-	// Path traversal and outside paths fail closed.
+	// Path traversal and outside paths fail closed and name the workspace.
 	for _, bad := range []string{"../secret.txt", "/etc/passwd", outside} {
-		if _, err := s.mutate(action{Op: "open-viewer", Session: sessionID, Path: bad}); err == nil {
+		_, err := s.mutate(action{Op: "open-viewer", Session: sessionID, Path: bad})
+		if err == nil {
 			t.Fatalf("accepted escaped path %q", bad)
+		}
+		if !strings.Contains(err.Error(), root) {
+			t.Fatalf("refusal for %q does not name the workspace: %v", bad, err)
 		}
 	}
 
@@ -314,5 +319,97 @@ func TestDefaultStartSessionAndGroupTabs(t *testing.T) {
 	s.mu.Unlock()
 	if err := json.Unmarshal(snap2.View["windows"].(json.RawMessage), &windows); err != nil || len(windows) != 2 || windows[1].Label != "Group 2" {
 		t.Fatalf("second tab = %+v (err=%v), want Group 2", windows, err)
+	}
+}
+
+func TestHostViewerOpensFilesOutsideWorkspace(t *testing.T) {
+	root := t.TempDir()
+	project := t.TempDir()
+	secret := filepath.Join(t.TempDir(), "secret.txt")
+	for name, body := range map[string]string{
+		filepath.Join(project, "report.html"):    "<!doctype html><img src=\"assets/dot.svg\">",
+		filepath.Join(project, "assets/dot.svg"): "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+		secret:                                   "outside-secret",
+	} {
+		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := New("/bin/sh", Sandbox{root: root, host: true})
+	defer s.Close()
+	created, err := s.mutate(action{Op: "create", Label: "host", Flavor: rexViewerFlavor, Path: filepath.Join(project, "report.html")})
+	if err != nil {
+		t.Fatalf("host-mode outside path refused: %v", err)
+	}
+	sessionID := created["session_id"].(string)
+	if _, err := s.mutate(action{Op: "open-viewer", Session: sessionID, Path: "../outside.txt"}); err == nil {
+		t.Fatal("relative path escaping the workspace was accepted")
+	}
+	s.mu.Lock()
+	_, _, viewers, _ := s.browserWorkspaceWithViewersLocked(sessionID)
+	s.mu.Unlock()
+	v := viewers[0]
+	get := func(rel string) int {
+		rec := httptest.NewRecorder()
+		s.ServeViewerContent(rec, httptest.NewRequest(http.MethodGet, "/viewer/"+v.token+"/"+rel, nil))
+		return rec.Code
+	}
+	if code := get("report.html"); code != http.StatusOK {
+		t.Fatalf("outside report.html: %d", code)
+	}
+	if code := get("assets/dot.svg"); code != http.StatusOK {
+		t.Fatalf("outside relative asset: %d", code)
+	}
+	// The viewer is rooted at the file's directory, not the filesystem.
+	if code := get("../" + filepath.Base(filepath.Dir(secret)) + "/secret.txt"); code == http.StatusOK {
+		t.Fatal("served a file above the viewer's directory")
+	}
+	external := v.external
+	if _, err := s.mutate(action{Op: "open-viewer", Session: sessionID, Block: v.id, Path: "."}); err != nil {
+		t.Fatalf("retarget to workspace: %v", err)
+	}
+	if v.external != nil || external.fd >= 0 {
+		t.Fatal("retargeting did not release the external root")
+	}
+}
+
+func TestPaneEnvironmentAdvertisesInlineImages(t *testing.T) {
+	root := t.TempDir()
+	cmd := Sandbox{root: root, host: true}.commandWithSession("", "session:1", "block:1", "", "", "/bin/sh")
+	want := "GHOSTTY_RESOURCES_DIR=" + filepath.Join(root, ".home", ".local", "share", "rexweb", "ghostty")
+	found := false
+	for _, kv := range cmd.Env {
+		if kv == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("pane environment lacks %q: %v", want, cmd.Env)
+	}
+	if info, err := os.Stat(strings.TrimPrefix(want, "GHOSTTY_RESOURCES_DIR=")); err != nil || !info.IsDir() {
+		t.Fatalf("advertised Ghostty resources directory missing: %v", err)
+	}
+}
+
+func TestHostAccountHomeWorkspaceUsesRealHome(t *testing.T) {
+	root := t.TempDir()
+	if !sameDirectory(root, root+"/.") || sameDirectory(root, t.TempDir()) {
+		t.Fatal("sameDirectory mismatch")
+	}
+	s := Sandbox{root: root, host: true, accountHome: true}
+	env := strings.Join(s.commandWithSession("", "session:1", "block:1", "", "", "/bin/sh").Env, "\n")
+	for _, want := range []string{"HOME=" + root, "TMPDIR=" + os.TempDir(), "PWD=" + root} {
+		if !strings.Contains(env+"\n", want+"\n") {
+			t.Fatalf("account-home workspace env lacks %q:\n%s", want, env)
+		}
+	}
+	if s.Home() != root {
+		t.Fatalf("Home() = %q, want %q", s.Home(), root)
+	}
+	if got := (Sandbox{root: root, host: true}).Home(); got != filepath.Join(root, ".home") {
+		t.Fatalf("separate workspace Home() = %q", got)
 	}
 }

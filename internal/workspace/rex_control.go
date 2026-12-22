@@ -849,7 +849,7 @@ func (s *rexServer) keymap(payload json.RawMessage) (fields, error) {
 	slices.Reverse(bindings)
 	return fields{
 		"bindings": bindings, "diagnostics": []fields{},
-		"config": fields{"path": filepath.Join(s.store.sandbox.Root(), ".home", "init.lua"), "exists": false,
+		"config": fields{"path": filepath.Join(s.store.sandbox.Home(), "init.lua"), "exists": false,
 			"generation": 1, "instance_id": s.instance, "hash": ""},
 	}, nil
 }

@@ -39,7 +39,7 @@ rexweb view output/demo.mp4 --tab "Recording"
 rexweb view updated-chart.png -b "$viewer_block" --json
 ```
 
-Relative paths resolve from your current working directory and must stay inside the workspace root. Viewer panes watch workspace files by default and reload automatically when a file changes; pass `--no-watch` to disable automatic reload, or run `rexweb reload [BLOCK]` to force a refresh.
+Relative paths resolve from your current working directory and must stay inside the workspace root. Under `-isolation host`, absolute paths outside the workspace also work; that viewer serves only the file's own directory and its subdirectories. In a sandbox, copy outside files into the workspace first. Viewer panes watch workspace files by default and reload automatically when a file changes; pass `--no-watch` to disable automatic reload, or run `rexweb reload [BLOCK]` to force a refresh.
 
 External `http://` and `https://` URLs follow the server's `-viewer-policy` (`workspace`, `trusted-url`, `loopback-url`, or `any-url`). Under the default `trusted-url` policy, sandboxed shells can view workspace files and directories while external URLs require `-isolation host` or browser UI initiation.
 

@@ -77,6 +77,9 @@ type viewerBlock struct {
 
 	label string // Protected by Store.mu.
 	owner string // Protected by Store.mu.
+	// external roots a host-mode file outside the workspace at its own directory.
+	// Written under Store.mu and v.mu; nil for workspace files and URLs.
+	external *uploadRoot
 
 	mu         sync.Mutex
 	closed     bool
@@ -195,10 +198,44 @@ func (s *Store) viewerPolicyLocked() ViewerPolicy {
 func (v *viewerBlock) close() {
 	v.mu.Lock()
 	v.closed = true
+	v.setExternalRootLocked(nil)
 	v.mu.Unlock()
 	if v.store != nil && v.token != "" {
 		delete(v.store.viewerByToken, v.token)
 	}
+}
+
+func (v *viewerBlock) setExternalRootLocked(root *uploadRoot) {
+	if v.external != nil && v.external != root {
+		v.external.close()
+	}
+	v.external = root
+}
+
+// openExternalViewerRoot resolves a host-mode absolute path outside the workspace.
+// The viewer is rooted at the file's directory (or the directory itself), so
+// relative assets beside or below it load and nothing above it is served.
+func openExternalViewerRoot(abs string) (*uploadRoot, string, error) {
+	resolved, err := filepath.EvalSymlinks(filepath.Clean(abs))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, "", missing("viewer path")
+		}
+		return nil, "", &apiError{http.StatusForbidden, "viewer path is not accessible"}
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return nil, "", &apiError{http.StatusForbidden, "viewer path is not accessible"}
+	}
+	dir, rel := resolved, "."
+	if !info.IsDir() {
+		dir, rel = filepath.Dir(resolved), filepath.Base(resolved)
+	}
+	root, err := openUploadRoot(dir)
+	if err != nil {
+		return nil, "", &apiError{http.StatusForbidden, "viewer path is not accessible"}
+	}
+	return root, rel, nil
 }
 
 func (v *viewerBlock) configure(opts viewerOptions, sandboxCaller bool, policy ViewerPolicy, root *uploadRoot) error {
@@ -220,6 +257,7 @@ func (v *viewerBlock) configure(opts viewerOptions, sandboxCaller bool, policy V
 		if err != nil {
 			return err
 		}
+		v.setExternalRootLocked(nil)
 		v.sourceKind = "url"
 		v.kind = "url"
 		v.reqPath = ""
@@ -239,17 +277,36 @@ func (v *viewerBlock) configure(opts viewerOptions, sandboxCaller bool, policy V
 		return nil
 	}
 
-	relPath, err := cleanWorkspaceRelPath(opts.Path, v.store.sandbox.Root())
+	workspaceRoot := v.store.sandbox.Root()
+	relPath, err := cleanWorkspaceRelPath(opts.Path, workspaceRoot)
+	var external *uploadRoot
 	if err != nil {
-		return err
+		target := strings.TrimSpace(opts.Path)
+		if !v.store.sandbox.Host() || !filepath.IsAbs(target) {
+			if workspaceRoot != "" {
+				return &apiError{http.StatusForbidden, "path must stay inside the workspace " + workspaceRoot + " (copy the file there, or run rexweb with -isolation host)"}
+			}
+			return err
+		}
+		// Host-mode shells can already read any file the account can, so the
+		// viewer may open it too, confined to the file's own directory.
+		if external, relPath, err = openExternalViewerRoot(target); err != nil {
+			return err
+		}
+	}
+	v.setExternalRootLocked(external)
+	if external != nil {
+		root = external
 	}
 	v.sourceKind = "file"
 	v.targetURL = ""
 	v.reqPath = relPath
 	if strings.TrimSpace(opts.Title) != "" {
 		v.title = cleanBlockLabel(opts.Title)
-	} else if relPath == "." {
+	} else if relPath == "." && external == nil {
 		v.title = "Workspace"
+	} else if relPath == "." {
+		v.title = cleanBlockLabel(filepath.Base(external.path))
 	} else {
 		v.title = cleanBlockLabel(path.Base(relPath))
 	}
@@ -328,6 +385,9 @@ func cleanWorkspaceRelPath(raw, workspaceRoot string) (string, error) {
 }
 
 func (v *viewerBlock) inspectFileLocked(root *uploadRoot) (changed bool) {
+	if v.external != nil {
+		root = v.external
+	}
 	if root == nil {
 		v.entryPath = v.reqPath
 		v.kind = "error"
@@ -625,6 +685,9 @@ func (s *Store) lookupViewerByToken(token string) (*viewerBlock, *uploadRoot) {
 	v := s.viewerByToken[token]
 	if v == nil {
 		return nil, nil
+	}
+	if v.external != nil {
+		return v, v.external
 	}
 	return v, s.viewerRoot
 }

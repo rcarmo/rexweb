@@ -424,7 +424,7 @@ func (s *rexServer) terminalCall(c *rexClient, method string, a rexArgs) (fields
 	case "process":
 		child := fields{"pid": p.process.Pid, "name": filepath.Base(s.store.shell), "path": s.store.shell,
 			"cwd": s.store.sandbox.Root()}
-		return fields{"child": child, "foreground": child, "ancestors": []fields{}, "home": filepath.Join(s.store.sandbox.Root(), ".home")}, nil
+		return fields{"child": child, "foreground": child, "ancestors": []fields{}, "home": s.store.sandbox.Home()}, nil
 	case "program_status":
 		records := []fields{}
 		for _, record := range p.metadata().Records {
