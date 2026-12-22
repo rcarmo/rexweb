@@ -13,6 +13,19 @@ export async function checkViewport(page: Page) {
     if (!value) throw new Error(message);
   };
   await page.locator(".webterm-terminal").first().click();
+  assert(
+    await page.locator("[data-mobile-keyboard-input]").evaluate((input) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "Backspace",
+        code: "Backspace",
+        bubbles: true,
+        cancelable: true,
+      });
+      input.dispatchEvent(event);
+      return event.defaultPrevented;
+    }),
+    "mobile Backspace keydown was not handled by the shared input",
+  );
   await page.evaluate(() => {
     const viewport = window.visualViewport!;
     if (!viewport) throw new Error("VisualViewport unavailable");

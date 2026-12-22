@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.3 — 2026-12-22
+
+- Restore Backspace, Delete and Enter handling for the iPad browser keyboard. iPadOS Safari can emit `keydown` without a matching `beforeinput` event when the shared hidden textarea is empty.
+
 ## 0.5.2 — 2026-12-21
 
 - Copy the final Shift or Alt terminal selection during the trusted mouse-release event, so the complete selection reaches the system clipboard when selection callbacks run after the final drag move.

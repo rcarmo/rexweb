@@ -641,6 +641,17 @@ class MobileKeyboard {
         case "Escape":
           seq = "\x1b";
           break;
+        case "Backspace":
+          // iPadOS Safari can emit keydown for deletion without a subsequent
+          // deleteContentBackward beforeinput when the hidden textarea is empty.
+          seq = "\x7f";
+          break;
+        case "Delete":
+          seq = "\x1b[3~";
+          break;
+        case "Enter":
+          seq = "\r";
+          break;
         case "ArrowUp":
         case "ArrowDown":
         case "ArrowRight":

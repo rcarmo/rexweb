@@ -212,6 +212,28 @@ try {
       anchored.y < targetBox.y + targetBox.height,
     "shared IME input is outside the focused pane",
   );
+  // iPadOS Safari may send Backspace as keydown without beforeinput because
+  // the shared textarea is empty. The terminal must still receive DEL once.
+  const ipadKeyStart = frames.length;
+  await page.locator("[data-mobile-keyboard-input]").evaluate((input) => {
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Backspace",
+        code: "Backspace",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await page.waitForTimeout(100);
+  assert(
+    frames
+      .slice(ipadKeyStart)
+      .map((frame) => frame.data)
+      .join("") === "\x7f",
+    "iPad Backspace keydown did not send exactly one DEL: " +
+      JSON.stringify(frames.slice(ipadKeyStart)),
+  );
   // Native Copy stages only the current selection in the one shared input.
   // Stub clipboard writers during selection so the test never replaces the
   // operator's system clipboard; inspect the native copy event's payload.
