@@ -203,6 +203,10 @@ class WebTerminal {
   private viewerMoved = false;
   private takingOver = false;
   private ready = false;
+  private replaying = false;
+  private parked = false;
+  private pendingFontsLoaded = false;
+  private desiredCursorBlink?: boolean;
   private browserTheme?: ITheme;
   private exited = false;
 
@@ -289,6 +293,7 @@ class WebTerminal {
       if (config.autofocus ?? true)
         terminal.textarea?.focus({ preventScroll: true });
     };
+    container.classList.add("-replaying");
     await terminal.openAsync(container);
 
     const instance = new WebTerminal(
@@ -309,6 +314,10 @@ class WebTerminal {
 
   /** Initialize event handlers and connect */
   private initialize(): void {
+    this.replaying = true;
+    this.element.classList.add("-replaying");
+    this.terminal.suspend();
+
     // Fit immediately when mounted into an already laid-out pane so initial
     // replay parses at the real grid size rather than the 80×24 default.
     this.fit();
@@ -322,12 +331,11 @@ class WebTerminal {
     //    - Re-measures font metrics and triggers a full re-render
     void this.waitForFonts().then(() => {
       if (this.disposed) return;
-      if (
-        typeof (this.terminal as unknown as { loadFonts?: () => void })
-          .loadFonts === "function"
-      ) {
-        (this.terminal as unknown as { loadFonts: () => void }).loadFonts();
+      if (this.replaying) {
+        this.pendingFontsLoaded = true;
+        return;
       }
+      this.applyLoadedFonts();
       this.fit();
     });
 
@@ -336,7 +344,7 @@ class WebTerminal {
 
     // Handle window resize (some browsers don't trigger ResizeObserver on window resize)
     this.addTrackedListener(window, "resize", () => {
-      this.fit();
+      if (!this.replaying) this.fit();
     });
 
     this.terminal.loadAddon(this.searchAddon);
@@ -678,6 +686,7 @@ class WebTerminal {
       },
       () => this.pauseViewer(),
     );
+    this.terminal.suspend();
     // Connect WebSocket
     this.connect();
 
@@ -689,9 +698,12 @@ class WebTerminal {
         this.stopHeartbeatWatchdog();
         this.cancelReconnect();
       } else {
-        if (this.ready) {
-          this.checkHeartbeat();
-          if (this.ready) this.startHeartbeatWatchdog();
+        if (this.ready && this.socket?.readyState === WebSocket.OPEN) {
+          // Pings were paused while hidden; reset the client activity baseline
+          // before probing so an idle standard shell is never dropped on wake.
+          this.lastMessageAt = Date.now();
+          this.send(["ping", String(Date.now())]);
+          this.startHeartbeatWatchdog();
         }
         restore();
       }
@@ -701,20 +713,57 @@ class WebTerminal {
     this.addTrackedListener(window, "pageshow", restore);
   }
 
+  isParked(): boolean {
+    return this.parked;
+  }
+
+  setParked(parked: boolean): void {
+    if (this.parked === parked || this.disposed) return;
+    this.parked = parked;
+    if (parked) {
+      this.terminal.suspend();
+    } else {
+      this.restorePresentation();
+    }
+  }
+
+  private repaintCanvasSurface(): void {
+    if (this.disposed || document.hidden || this.parked || this.replaying)
+      return;
+    this.fit();
+    const termAny = this.terminal as unknown as {
+      cols: number;
+      rows: number;
+      renderer?: {
+        device?: unknown;
+        resize?: (cols: number, rows: number) => void;
+      };
+      renderFrame?: (force?: boolean) => void;
+    };
+    // Browsers can discard a background tab's GPU 2D canvas texture or reset its
+    // 2D context transform/textBaseline without changing canvas.width. Re-prime
+    // the 2D surface directly on the renderer without signalling a PTY resize.
+    if (termAny.renderer && !termAny.renderer.device) {
+      termAny.renderer.resize?.(termAny.cols, termAny.rows);
+    }
+    this.terminal.resume();
+    if (typeof termAny.renderFrame === "function") {
+      termAny.renderFrame(true);
+    } else {
+      this.terminal.refresh();
+    }
+  }
+
   /** Repaint locally after tab switch, visibility restore or pane unzoom without signalling the PTY. */
   restorePresentation(): void {
-    if (this.disposed || document.hidden) return;
-    this.terminal.resume();
-    this.fit();
-    this.terminal.refresh();
+    if (this.disposed || document.hidden || this.parked) return;
+    this.repaintCanvasSurface();
     if (!this.ready) this.connect();
     if (this.autofocus || this.element.contains(document.activeElement)) {
       this.focus();
     }
     requestAnimationFrame(() => {
-      if (this.disposed || document.hidden) return;
-      this.fit();
-      this.terminal.refresh();
+      this.repaintCanvasSurface();
     });
   }
 
@@ -873,14 +922,40 @@ class WebTerminal {
     return null;
   }
 
+  private applyLoadedFonts(): void {
+    if (
+      typeof (this.terminal as unknown as { loadFonts?: () => void })
+        .loadFonts === "function"
+    ) {
+      (this.terminal as unknown as { loadFonts: () => void }).loadFonts();
+    }
+  }
+
+  private finishReplayPresentation(): void {
+    this.replaying = false;
+    if (this.pendingFontsLoaded) {
+      this.pendingFontsLoaded = false;
+      this.applyLoadedFonts();
+    }
+    if (
+      this.desiredCursorBlink !== undefined &&
+      this.terminal.options.cursorBlink !== this.desiredCursorBlink
+    ) {
+      this.terminal.options.cursorBlink = this.desiredCursorBlink;
+    }
+    this.fit();
+    this.element.classList.remove("-replaying");
+  }
+
   /** Setup resize observer for container */
   private setupResizeObserver(): void {
     this.resizeObserver = new ResizeObserver(() => {
+      if (this.replaying) return;
       // Keep terminal dimensions following live pane drags, at most 20 times per second.
       if (this.resizeTimer !== undefined) return;
       this.resizeTimer = window.setTimeout(() => {
         this.resizeTimer = undefined;
-        this.fit();
+        if (!this.replaying) this.fit();
       }, 50);
     });
     this.resizeObserver.observe(this.element);
@@ -957,6 +1032,7 @@ class WebTerminal {
     this.takingOver = false;
     this.ready = false;
     this.liveStream = false;
+    this.replaying = false;
     this.resetOsc52();
     this.pendingStdin = "";
     window.clearTimeout(this.pendingStdinTimer);
@@ -1000,6 +1076,7 @@ class WebTerminal {
     this.flushStdin();
     this.ready = false;
     this.liveStream = false;
+    this.replaying = false;
     this.resetOsc52();
     this.messageQueue.length = 0;
     this.cancelReconnect();
@@ -1106,7 +1183,14 @@ class WebTerminal {
         this.streamEpoch++;
         this.ready = false;
         this.liveStream = false;
+        this.replaying = true;
+        if (stream.reset || this.streamOffset === undefined) {
+          this.element.classList.add("-replaying");
+        }
         this.resetOsc52();
+        // Suspend rendering while retained replay chunks parse so historical
+        // scrollback never animates past the viewport before ready arrives.
+        this.terminal.suspend();
         if (stream.reset) {
           if (
             stream.cols &&
@@ -1123,6 +1207,7 @@ class WebTerminal {
             this.fit();
           }
           if (this.streamOffset !== undefined) this.terminal.reset();
+          this.terminal.scrollToBottom();
         }
         this.streamOffset = stream.offset;
         // Seed the alternate buffer and DEC modes before truncated replay.
@@ -1177,8 +1262,6 @@ class WebTerminal {
           )
             return;
           this.clearReadyDeadline();
-          if (!document.hidden) this.terminal.resume();
-          this.fit();
           this.ready = true;
           this.takingOver = false;
           this.reconnectAttempts = 0;
@@ -1186,18 +1269,22 @@ class WebTerminal {
           this.element.classList.remove("-disconnected", "-paused");
           this.resumeButton?.remove();
           this.resumeButton = undefined;
+          this.finishReplayPresentation();
           if (!document.hidden) this.startHeartbeatWatchdog();
           this.sendTheme();
           this.sendSize();
-          if (!document.hidden) this.terminal.refresh();
-          if (this.autofocus) this.focus();
+          if (!document.hidden && !this.parked) {
+            this.terminal.resume();
+            this.terminal.refresh();
+          }
+          if (this.autofocus && !this.parked) this.focus();
         });
         break;
       }
       case "pong":
         this.lastPongAt = Date.now();
         break;
-      case "exit":
+      case "exit": {
         this.ready = false;
         this.liveStream = false;
         this.resetOsc52();
@@ -1206,7 +1293,17 @@ class WebTerminal {
         this.clearReadyDeadline();
         this.cancelReconnect();
         this.element.classList.add("-exited");
+        const exitEpoch = this.streamEpoch;
+        this.terminal.write("", () => {
+          if (this.disposed || exitEpoch !== this.streamEpoch) return;
+          this.finishReplayPresentation();
+          if (!document.hidden && !this.parked) {
+            this.terminal.resume();
+            this.terminal.refresh();
+          }
+        });
         break;
+      }
     }
   }
 
@@ -1214,6 +1311,7 @@ class WebTerminal {
     if (this.disposed) return;
     this.ready = false;
     this.liveStream = false;
+    this.replaying = false;
     this.resetOsc52();
     this.connectPending = false;
     this.takingOver = false;
@@ -1751,7 +1849,9 @@ class WebTerminal {
 
   /** The workspace controls which pane's cursor blinks, independently of DOM focus. */
   setCursorBlink(enabled: boolean): void {
-    if (!this.disposed && this.terminal.options.cursorBlink !== enabled) {
+    if (this.disposed) return;
+    this.desiredCursorBlink = enabled;
+    if (!this.replaying && this.terminal.options.cursorBlink !== enabled) {
       this.terminal.options.cursorBlink = enabled;
     }
   }
@@ -1822,7 +1922,7 @@ const instances: Map<HTMLElement, WebTerminal> = new Map();
 // Periodically sweep stale terminal instances whose containers were removed from the DOM
 setInterval(() => {
   for (const [el, terminal] of instances) {
-    if (!el.isConnected) {
+    if (!el.isConnected && !terminal.isParked()) {
       terminal.dispose();
       instances.delete(el);
       console.log("[webterm] Cleaned up stale terminal instance");

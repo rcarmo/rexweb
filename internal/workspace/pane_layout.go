@@ -155,13 +155,18 @@ func (s *Store) movePaneToNewTabLocked(item *session, a action) (fields, error) 
 	moved := *leaf
 	s.detachLayoutPane(item, source, a.Block)
 	active := item.active
-	name := "Terminal"
+	name := ""
 	if a.WindowLabel != "" {
 		name = label(a.WindowLabel)
 	} else if p := item.panes[a.Block]; p != nil {
 		if title := p.metadataSummary().Title; title != "" {
 			name = label(title)
 		}
+	} else if v := item.viewers[a.Block]; v != nil {
+		name = label(v.label)
+	}
+	if name == "" {
+		name = item.nextGroupLabel()
 	}
 	w := &window{id: newID("window"), layerID: newID("layer"), label: name, focused: a.Block, root: moved}
 	item.tabs = slices.Insert(item.tabs, insert, w)

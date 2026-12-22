@@ -244,6 +244,17 @@ try {
     'grep -q "CapEff:.*0000000000000000" /proc/self/status',
     "! mount -o remount,rw /usr 2>/dev/null",
     'test "$(stty size)" = "30 91"',
+    'test -s "$HOME/.agents/skills/rexweb/SKILL.md"',
+    'test -s "$HOME/.claude/skills/rexweb/SKILL.md"',
+    'test "$REX_SERVER" = "unix:///run/rex/bus.sock"',
+    `test "$REX_SESSION" = ${quote(session)}`,
+    `test "$REX_BLOCK" = ${quote(block)}`,
+    'rexweb skill show | grep -q "rexweb view"',
+    'rexweb vendor --json | grep -q "three.module.js"',
+    'test "$REXWEB_THREE_MODULE" = "./_vendor/three/three.module.js"',
+    'printf "<h1>Sandbox Viewer</h1>" > "$PWD/smoke-view.html"',
+    'vid=$(rexweb view smoke-view.html --no-focus) && test -n "$vid"',
+    "! rexweb view https://example.com --reuse >/dev/null 2>&1",
   ];
   await pane(
     origin,
@@ -325,6 +336,37 @@ try {
         assert(r.exitCode === 0, new TextDecoder().decode(r.stderr));
         return new TextDecoder().decode(r.stdout);
       };
+      assert(
+        JSON.parse(run(["block", "types", "--json"])).creators.some(
+          (c: any) => c.name === "io.github.rcarmo.rexweb.viewer",
+        ),
+        "official CLI did not see io.github.rcarmo.rexweb.viewer",
+      );
+      const sessionBlocks = JSON.parse(
+        run(["block", "ls", "-s", session, "--json"]),
+      ).blocks;
+      const viewerEntry = sessionBlocks.find(
+        (b: any) => b.flavor === "io.github.rcarmo.rexweb.viewer.view",
+      );
+      assert(
+        viewerEntry,
+        "official CLI did not list sandbox-opened viewer block",
+      );
+      const viewerState = JSON.parse(
+        run([
+          "block",
+          "call",
+          "-s",
+          session,
+          "-b",
+          viewerEntry.block_id,
+          "state",
+        ]),
+      );
+      assert(
+        viewerState.kind === "html" && viewerState.path === "smoke-view.html",
+        "official CLI viewer state mismatch",
+      );
       assert(
         JSON.parse(run(["ls", "--json"])).sessions.some(
           (x: any) => x.session_id === session,

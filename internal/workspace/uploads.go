@@ -66,7 +66,18 @@ func (s *Store) capabilities(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	enabled := s.uploads != nil
 	s.mu.Unlock()
-	respond(w, fields{"uploads": enabled, "max_upload_bytes": MaxUploadBytes}, nil)
+	respond(w, fields{
+		"uploads":          enabled,
+		"max_upload_bytes": MaxUploadBytes,
+		"vendor": fields{
+			"three": fields{
+				"version": "0.188.0",
+				"module":  "./_vendor/three/three.module.js",
+				"addons":  "./_vendor/three/addons.js",
+				"exports": []string{"OrbitControls", "STLLoader", "STLExporter", "OBJLoader", "GLTFLoader", "PLYLoader", "RoomEnvironment"},
+			},
+		},
+	}, nil)
 }
 func extension(mime string) string {
 	switch mime {

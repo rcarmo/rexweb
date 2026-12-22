@@ -277,11 +277,15 @@ export async function checkSessionLifecycle(
     await page
       .getByRole("button", { name: "Change session", exact: true })
       .click();
-    await page.getByRole("button", { name: "Shell", exact: true }).click();
+    await page.getByRole("button", { name: "Start", exact: true }).click();
     await page.locator(".webterm-terminal.-connected").waitFor();
     assert.notEqual(new URL(page.url()).searchParams.get("session"), session);
     assert.equal(await page.locator(".pane").count(), 1);
-    await page.waitForFunction(() => document.title === "Shell · Shell");
+    assert.equal(
+      (await page.locator(".window-tab").first().textContent())?.trim(),
+      "Group 1",
+    );
+    await page.waitForFunction(() => document.title === "Start · Shell");
     console.log(
       `${engine.name()}: a real restart preserved the old layout and warned about the new instance until the user chose its default session.`,
     );

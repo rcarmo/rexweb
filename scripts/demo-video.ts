@@ -2,7 +2,8 @@
 // Usage: bun scripts/demo-video.ts ORIGIN WORKSPACE_TMP FRAMES_DIR [WIDTHxHEIGHT]
 // Run scripts/demo-video.sh instead; it starts a disposable server and encodes MP4s.
 import assert from "node:assert/strict";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import {
   chromium,
   type Locator,
@@ -13,6 +14,106 @@ const [origin, workTmp, frames, size = "1280x720"] = Bun.argv.slice(2);
 const [W, H] = size.split("x").map(Number);
 const K = H / 1080; // overlay scale relative to the 1080p design
 const sleep = (ms: number) => Bun.sleep(ms);
+const work = dirname(workTmp); // workspace root seen by the sandboxed shells
+const version = (
+  await readFile(new URL("../VERSION", import.meta.url), "utf8")
+).trim();
+
+// Binary STL of a 24-tooth spur gear with a bore: an extruded annulus, so no polygon triangulation is needed.
+function gearStl(
+  teeth = 24,
+  steps = 8,
+  outer = 30,
+  root = 26,
+  bore = 9,
+  depth = 8,
+) {
+  const n = teeth * steps;
+  const ring = (i: number, r: number) => {
+    const a = (i / n) * Math.PI * 2;
+    return [Math.cos(a) * r, Math.sin(a) * r] as const;
+  };
+  const tooth = (i: number) => {
+    const t = (i % steps) / steps; // trapezoid: rise, crest, fall, root
+    const k =
+      t < 0.2 ? t / 0.2 : t < 0.5 ? 1 : t < 0.7 ? 1 - (t - 0.5) / 0.2 : 0;
+    return root + (outer - root) * k;
+  };
+  const tris: number[][] = [];
+  const quad = (a: number[], b: number[], c: number[], d: number[]) =>
+    tris.push([...a, ...b, ...c], [...a, ...c, ...d]);
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const [ox0, oy0] = ring(i, tooth(i)),
+      [ox1, oy1] = ring(j, tooth(j));
+    const [ix0, iy0] = ring(i, bore),
+      [ix1, iy1] = ring(j, bore);
+    quad(
+      [ix0, iy0, depth],
+      [ox0, oy0, depth],
+      [ox1, oy1, depth],
+      [ix1, iy1, depth],
+    );
+    quad([ix1, iy1, 0], [ox1, oy1, 0], [ox0, oy0, 0], [ix0, iy0, 0]);
+    quad([ox0, oy0, 0], [ox1, oy1, 0], [ox1, oy1, depth], [ox0, oy0, depth]);
+    quad([ix1, iy1, 0], [ix0, iy0, 0], [ix0, iy0, depth], [ix1, iy1, depth]);
+  }
+  const buf = Buffer.alloc(84 + tris.length * 50);
+  buf.write("rexweb demo gear", 0);
+  buf.writeUInt32LE(tris.length, 80);
+  tris.forEach((v, t) => {
+    const o = 84 + t * 50;
+    const ux = v[3] - v[0],
+      uy = v[4] - v[1],
+      uz = v[5] - v[2];
+    const wx = v[6] - v[0],
+      wy = v[7] - v[1],
+      wz = v[8] - v[2];
+    const nx = uy * wz - uz * wy,
+      ny = uz * wx - ux * wz,
+      nz = ux * wy - uy * wx;
+    const l = Math.hypot(nx, ny, nz) || 1;
+    [nx / l, ny / l, nz / l, ...v].forEach((f, k) =>
+      buf.writeFloatLE(f, o + k * 4),
+    );
+  });
+  return buf;
+}
+
+// Agent-style HTML page using the Three.js build that rexweb serves under ./_vendor/three/.
+const scene = (color: string, label: string) => `<!doctype html>
+<html><head><meta charset="utf-8"><title>Three.js scene</title>
+<script type="importmap">{"imports":{"three":"./_vendor/three/three.module.js","three/addons":"./_vendor/three/addons.js"}}</script>
+<style>body{margin:0;overflow:hidden;background:#11101b;font:600 22px system-ui,sans-serif;color:#e8e4ff}
+#t{position:fixed;left:18px;top:14px}#t small{display:block;font-weight:400;font-size:15px;color:#a9a3c9}</style></head>
+<body><div id="t">${label}<small>import * as THREE from "three"</small></div>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons";
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(1);
+renderer.setSize(innerWidth, innerHeight);
+document.body.append(renderer.domElement);
+const scene = new THREE.Scene();
+scene.add(new THREE.HemisphereLight(0xffffff, 0x302850, 2.2));
+const key = new THREE.DirectionalLight(0xffffff, 2.4);
+key.position.set(3, 4, 5);
+scene.add(key);
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 0.6, 4.6);
+const controls = new OrbitControls(camera, renderer.domElement);
+const knot = new THREE.Mesh(new THREE.TorusKnotGeometry(0.9, 0.3, 160, 20),
+  new THREE.MeshStandardMaterial({ color: ${JSON.stringify(color)}, metalness: 0.3, roughness: 0.35 }));
+scene.add(knot);
+addEventListener("resize", () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+renderer.setAnimationLoop((t) => { knot.rotation.set(t / 2600, t / 1700, 0); controls.update(); renderer.render(scene, camera); });
+</script></body></html>
+`;
+await writeFile(join(work, "gear.stl"), gearStl());
+await writeFile(
+  join(work, "scene.html"),
+  scene("#7c6cf0", "Agent-written scene"),
+);
 
 async function action(payload: object) {
   const r = await fetch(origin + "/api/action", {
@@ -225,7 +326,7 @@ await action({ op: "focus-block", session, block: clock });
 
 const scripts: Record<string, string> = {
   [clock]: `printf '\\033]0;Live shell\\007'; clear; s=0; while :; do printf '\\033[H\\033[J\\n  \\033[1;95mLIVE SHELL\\033[0m  \\033[2m/ keeps running through every move\\033[0m\\n\\n  \\033[1m%s\\033[0m\\n\\n  shell up for \\033[1;32m%ss\\033[0m\\n' "$(date +%T)" "$s"; s=$((s+1)); sleep 1; done`,
-  [build]: `printf '\\033]0;Build\\007'; clear; printf '\\033[1;95mREXWEB\\033[0m \\033[2m/ v0.4.0\\033[0m\\n\\n$ make check\\n  \\033[32m✓\\033[0m TypeScript, Go vet, unit tests\\n$ make browser-smoke\\n  \\033[32m✓\\033[0m pane moves, zoom, takeover\\n'`,
+  [build]: `printf '\\033]0;Build\\007'; clear; printf '\\033[1;95mREXWEB\\033[0m \\033[2m/ v${version}\\033[0m\\n\\n$ make check\\n  \\033[32m✓\\033[0m TypeScript, Go vet, unit tests\\n$ make browser-smoke\\n  \\033[32m✓\\033[0m pane moves, zoom, takeover\\n'`,
   [logs]: `printf '\\033]0;Logs\\007'; clear; i=0; while :; do i=$((i+1)); printf '\\033[2m%s\\033[0m  \\033[32mINFO\\033[0m  request %d served\\n' "$(date +%T)" "$i"; sleep 1.5; done`,
 };
 const browser = await chromium.launch();
@@ -287,7 +388,7 @@ const mark = (name: string) =>
 mark("intro");
 await page.evaluate(() =>
   (window as any).__demo.card(
-    `<img src="static/icon-512.png" alt=""><h1>rexweb</h1><p>Linux terminals in your browser, compatible with Rex</p><p>New in 0.4: move, swap and zoom panes</p>`,
+    `<img src="static/icon-512.png" alt=""><h1>rexweb</h1><p>Linux terminals in your browser, compatible with Rex</p><p>Panes you can move, swap and zoom, plus viewer panes for files</p>`,
   ),
 );
 await sleep(3200);
@@ -469,12 +570,111 @@ await pane(clock).locator(".webterm-terminal.-connected").waitFor();
 await remote.close();
 await sleep(3000);
 
+mark("viewer-stl");
+const { window_id: previewTab } = await action({
+  op: "new-window",
+  session,
+  window_label: "Preview",
+  focus: false,
+});
+await caption(
+  page,
+  "Viewer panes show files beside your shells",
+  "Run <kbd>rexweb view FILE</kbd> in any shell: HTML, images, SVG, PDF, video, STL",
+);
+await click(page, tab(previewTab));
+const previewShell = page.locator(
+  `[data-window="${previewTab}"][aria-current="true"]`,
+);
+await previewShell.waitFor();
+const shell = page
+  .locator(".pane:not(.-viewer) .webterm-terminal.-connected")
+  .first();
+await shell.waitFor();
+await sleep(600);
+await shell.click();
+await page.keyboard.insertText("clear; ls");
+await page.keyboard.press("Enter");
+await sleep(900);
+await page.keyboard.insertText(
+  `rexweb view gear.stl --split right --ratio 60 --label "Gear"`,
+);
+await sleep(700);
+await page.keyboard.press("Enter");
+const stl = page.locator(".pane.-viewer .viewer-stage.-stl");
+await stl.waitFor();
+await page.waitForFunction(() => {
+  const el = document.querySelector<HTMLElement>(".viewer-stage.-stl");
+  return (
+    Number(el?.dataset.triangles ?? 0) > 0 &&
+    Number(el?.dataset.renderedFrames ?? 0) > 0
+  );
+});
+await sleep(1800);
+await caption(
+  page,
+  "STL models open in a built-in 3D viewer",
+  "Drag to orbit, scroll to zoom; the badge shows triangles and size",
+);
+const [sx, sy] = await point(stl, 0.5, 0.5);
+await moveTo(page, sx, sy);
+await page.mouse.down();
+await moveTo(page, sx + 120, sy - 50, 40);
+await moveTo(page, sx + 40, sy + 30, 30);
+await page.mouse.up();
+await sleep(1200);
+await caption(
+  page,
+  "Spin and Wire for a quick look",
+  "Rendering stops when the model is still",
+);
+await click(page, stl.getByRole("button", { name: "Spin", exact: true }));
+await sleep(2600);
+await click(page, stl.getByRole("button", { name: "Wire", exact: true }));
+await sleep(2600);
+await click(page, stl.getByRole("button", { name: "Wire", exact: true }));
+await click(page, stl.getByRole("button", { name: "Spin", exact: true }));
+await sleep(800);
+
+mark("viewer-html");
+await caption(
+  page,
+  "HTML pages can import a bundled Three.js",
+  "Useful for agent-made charts, scenes and reports",
+);
+await shell.click();
+await page.keyboard.insertText("rexweb view scene.html --reuse --no-focus");
+await sleep(600);
+await page.keyboard.press("Enter");
+await page.locator(".pane.-viewer iframe.viewer-frame").waitFor();
+await sleep(3800);
+
+mark("viewer-reload");
+await caption(
+  page,
+  "Edits reload the viewer automatically",
+  "The pane watches the file; <kbd>rexweb reload</kbd> forces a refresh",
+);
+await sleep(1200);
+await writeFile(
+  join(work, "scene.html"),
+  scene("#36c9a0", "Agent-written scene, v2"),
+);
+await sleep(4200);
+await caption(
+  page,
+  "Shells and agents run in a sandbox",
+  "Viewers can only open workspace files; an agent skill explains <kbd>rexweb view</kbd>",
+);
+await sleep(3800);
+
 mark("outro");
 await caption(page, "");
 await page.evaluate(() =>
   (window as any).__demo
     .card(`<img src="static/icon-512.png" alt=""><h1>rexweb</h1>
   <p>Also works from the official Rex CLI:</p><code>rex move PANE right ANCHOR</code><code>rex swap PANE OTHER</code><code>rex zoom --on | --off</code>
+  <p style="margin-top:10px">Open files from any shell:</p><code>rexweb view report.html | model.stl | clip.mp4</code>
   <p style="margin-top:10px">github.com/rcarmo/rexweb</p>`),
 );
 await sleep(5000);

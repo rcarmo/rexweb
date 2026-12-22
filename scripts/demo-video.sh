@@ -2,7 +2,8 @@
 # Record the README pane-layout walkthrough against a disposable local server.
 # Usage: scripts/demo-video.sh [WIDTHxHEIGHT ...]   (default: 1280x720)
 # Needs bin/rexweb (make build), Playwright Chromium and ffmpeg with libx264.
-# Writes dist/demo/rexweb-pane-layout-demo-<height>p.mp4 and an 8 fps GIF preview.
+# Writes dist/demo/rexweb-pane-layout-demo-<height>p.mp4 and a GIF preview. Both play at
+# 1.5x real time (DEMO_SPEED); scripts/demo-gif.sh makes the GIF (5 fps by default).
 set -eu
 cd "$(dirname "$0")/.."
 [ -x bin/rexweb ] || { echo 'Run make build first.' >&2; exit 1; }
@@ -21,12 +22,9 @@ for size in "$@"; do
   width=${size%x*} height=${size#*x}
   bun scripts/demo-video.ts "http://localhost:$port" "$scratch/work/.tmp" "$scratch/frames-$height" "$size"
   ffmpeg -hide_banner -loglevel error -y -f concat -safe 0 -i "$scratch/frames-$height/list.txt" \
-    -vf "fps=30,scale=$width:$height:flags=lanczos,format=yuv420p" -c:v libx264 -preset slow -crf 18 \
+    -vf "setpts=PTS/${DEMO_SPEED:-1.5},fps=30,scale=$width:$height:flags=lanczos,format=yuv420p" -c:v libx264 -preset slow -crf 18 \
     -profile:v high -color_range tv -movflags +faststart "dist/demo/rexweb-pane-layout-demo-${height}p.mp4"
-  # Two passes keep GIF encoding within a modest memory budget.
   out="dist/demo/rexweb-pane-layout-demo-${height}p"
-  ffmpeg -hide_banner -loglevel error -y -threads 2 -i "$out.mp4" -vf "fps=8,palettegen=max_colors=96:stats_mode=diff" -frames:v 1 "$scratch/palette.png"
-  ffmpeg -hide_banner -loglevel error -y -threads 2 -i "$out.mp4" -i "$scratch/palette.png" \
-    -lavfi "fps=8[v];[v][1:v]paletteuse=dither=none:diff_mode=rectangle" -loop 0 "$out.gif"
+  sh scripts/demo-gif.sh "$out.mp4" "$out.gif" >/dev/null
   echo "Wrote $out.mp4 and $out.gif"
 done

@@ -1,4 +1,5 @@
 import { checkUploads } from "./upload-browser-checks";
+import { checkViewerPanes } from "./viewer-browser-checks";
 import { checkWebAuth } from "./web-auth-browser";
 import { checkBrowserClipboard } from "./clipboard-browser-checks";
 import { checkTerminalColors } from "./terminal-colors-browser";
@@ -870,6 +871,7 @@ try {
   await checkWebAuth();
   await checkBrowserClipboard(browser, `http://${address}`);
   await checkUploads();
+  await checkViewerPanes();
   await checkSessionLifecycle();
   assert(!errors.length, "browser exceptions: " + errors.join("; "));
   console.log(

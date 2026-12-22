@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0 — 2026-12-22
+
+- Add viewer panes (`io.github.rcarmo.rexweb.viewer.view`) for HTML with relative assets, images, SVG, video and audio with HTTP `Range`, PDF, directories and URLs. Workspace HTML runs in an opaque-origin sandboxed iframe behind per-viewer capability tokens, and watched files reload when they change.
+- Add a built-in WebGL2 viewer for binary and ASCII `.stl` models with orbit, pan, zoom, **Wire**, **Spin** and **Reset**. It renders only while the model moves, caps the spin frame rate and lowers resolution on software GL, so Firefox stays responsive.
+- Serve vendored `three@0.188.0` and selected addons to viewer HTML at `./_vendor/three/`, so agent-written pages can use Three.js offline.
+- Add the `rexweb view`, `reload`, `blocks`, `skill` and `vendor` commands. Sandboxed shells reach a per-session `REX_SERVER` socket and receive a managed `rexweb` agent skill under `$HOME/.agents/skills` and `$HOME/.claude/skills`.
+- Add `-viewer-policy` (`workspace`, `trusted-url` by default, `loopback-url`, `any-url`) to control which URLs viewers accept.
+- Name the first session **Start** and new tabs **Group 1**, **Group 2** and so on.
+- Hide terminal replay until the retained stream has been parsed, so switching tabs or reconnecting no longer scrolls through the buffer.
+- Keep idle terminals connected after the browser tab has been hidden, and repaint the canvas on return instead of reconnecting and replaying the whole buffer.
+- Redraw the reload icon. The README walkthrough now covers viewer panes and plays at 1.5× speed, and `make demo-gif` (`scripts/demo-gif.sh`) rebuilds its GIF preview from an MP4.
+
 ## 0.5.3 — 2026-12-22
 
 - Restore Backspace, Delete and Enter handling for the iPad browser keyboard. iPadOS Safari can emit `keydown` without a matching `beforeinput` event when the shared hidden textarea is empty.

@@ -7,9 +7,9 @@ the foreground, either directly or under systemd.
 [Download for Linux ARM64 or AMD64](https://github.com/rcarmo/rexweb/releases/latest).
 The single Go binary includes the web client and its assets.
 
-[![A 90-second walkthrough of zooming, swapping and moving panes between tabs while a shell keeps running](docs/rexweb-pane-layout-demo-720p.gif)](docs/rexweb-pane-layout-demo-720p.mp4)
+[![A walkthrough of zooming, swapping and moving panes between tabs while a shell keeps running, then opening a 3D model and a live-reloading Three.js page in viewer panes](docs/rexweb-pane-layout-demo-720p.gif)](docs/rexweb-pane-layout-demo-720p.mp4)
 
-The animation is a preview of the [720p MP4 walkthrough](docs/rexweb-pane-layout-demo-720p.mp4).
+The animation is a lower-frame-rate preview of the [720p MP4 walkthrough](docs/rexweb-pane-layout-demo-720p.mp4).
 
 The client uses [webterm](https://github.com/rcarmo/webterm) and Ghostty WASM.
 rexweb is independent of Superlogical Rex and does not bundle its executable.
@@ -57,6 +57,34 @@ cannot disconnect a native Rex viewer.
 - Use **Zoom Pane** to fill the tab or **Restore Pane** to bring back the splits.
   On Mac, toggle with **Shift–Command–Return**. On a phone, tap the pane's zoom
   button. The other shells keep running.
+
+## Viewer panes
+
+Open HTML pages (including relative CSS, scripts and images), binary or ASCII
+3D `.stl` meshes, PNG/JPEG/WebP/GIF/AVIF images, SVG diagrams, MP4/WebM/Ogg
+video and audio, PDFs, or workspace directories in a viewer pane
+(`io.github.rcarmo.rexweb.viewer.view`):
+
+```sh
+rexweb view report.html
+rexweb view part.stl
+rexweb view plots/latency.svg --split below --ratio 40 --no-focus
+rexweb view docs/spec.pdf --tab "Spec"
+rexweb view dist/index.html --reuse
+rexweb reload
+rexweb vendor
+```
+
+You can also choose **Open viewer…** in the command palette. Workspace HTML runs
+in an opaque-origin sandboxed iframe and can import vendored `three@0.188.0`
+offline from `./_vendor/three/three.module.js` and `./_vendor/three/addons.js`
+(`OrbitControls`, `STLLoader`, `STLExporter`, `OBJLoader`, `GLTFLoader`,
+`PLYLoader`, `RoomEnvironment`). Video and PDF routes support HTTP `Range`
+requests, and workspace files reload automatically when modified. `-viewer-policy`
+(`trusted-url` by default, or `workspace`, `loopback-url`, `any-url`) controls
+whether HTTP(S) URLs are accepted. Coding agents started inside a workspace
+receive a pre-seeded `rexweb` skill under `$HOME/.agents/skills/rexweb/SKILL.md`
+and `$HOME/.claude/skills/rexweb/SKILL.md`.
 
 With the official Rex CLI, use `rex move BLOCK_ID right ANCHOR_ID`,
 `rex swap BLOCK_ID OTHER_ID`, or `rex zoom`. Move and swap work on tiled
@@ -299,6 +327,7 @@ make smoke                  # Linux isolation, terminals, Rex and web authentica
 REX_REFERENCE_BIN=/path/to/rex make smoke  # Also test the official CLI
 make release                # Build and smoke-test Linux ARM64 and AMD64 archives
 make demo-video             # Record the 720p walkthrough MP4 and GIF (needs ffmpeg)
+make demo-gif               # Rebuild the GIF from an MP4 (DEMO_MP4, DEMO_GIF_FPS)
 ```
 
 Install Playwright's browsers before running the browser tests. Use `-version`

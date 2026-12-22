@@ -31,6 +31,7 @@ var commit = "unknown"
 
 type options struct {
 	mode, listen, rexListen, socket, shell, workdir, webdir, publicURL, passwordFile, cert, key, isolation string
+	viewerPolicy                                                                                           string
 	anonymous, insecure, uploads                                                                           bool
 	basePath                                                                                               string
 }
@@ -49,6 +50,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && isClientSubcommand(os.Args[1]) {
+		if err := runClientCommand(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "rexweb:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	var o options
 	cache, _ := os.UserCacheDir()
 	run := os.Getenv("XDG_RUNTIME_DIR")
@@ -62,6 +70,7 @@ func main() {
 	flag.StringVar(&o.shell, "shell", "/bin/sh", "absolute shell executable")
 	flag.StringVar(&o.workdir, "workspace", "", "private workspace outside account home (default: temporary directory)")
 	flag.StringVar(&o.isolation, "isolation", "sandbox", "sandbox (Linux namespaces) or host (explicit full account access)")
+	flag.StringVar(&o.viewerPolicy, "viewer-policy", "trusted-url", "viewer URL policy: workspace, trusted-url, loopback-url, or any-url")
 	flag.StringVar(&o.webdir, "web-dir", "", "optional development asset directory (default: embedded frontend)")
 	flag.StringVar(&o.publicURL, "public-url", "", "exact external web origin, required for non-loopback web listeners")
 	flag.StringVar(&o.basePath, "base-path", "/", "web URL prefix, with leading and trailing slashes")
@@ -99,6 +108,9 @@ func (o options) validate() error {
 	}
 	if o.isolation != "sandbox" && o.isolation != "host" {
 		return errors.New("-isolation must be sandbox or host")
+	}
+	if o.viewerPolicy != "" && !workspace.ValidViewerPolicy(o.viewerPolicy) {
+		return errors.New("-viewer-policy must be workspace, trusted-url, loopback-url, or any-url")
 	}
 	if !filepath.IsAbs(o.shell) || !filepath.IsAbs(o.socket) {
 		return errors.New("absolute -shell and -session-socket paths required")
@@ -167,6 +179,7 @@ func readPassword(path string) (string, error) {
 }
 
 func webHandler(o options, store *workspace.Store, assets fs.FS, password string) http.Handler {
+	store.SetWebAssets(assets)
 	basePath := o.basePath
 	if basePath == "" {
 		basePath = "/"
@@ -197,20 +210,12 @@ func webHandler(o options, store *workspace.Store, assets fs.FS, password string
 	}
 	auth := newWebAuth(password)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Cache-Control", "no-store")
 		expectedOrigin := "http://" + r.Host
 		if r.TLS != nil {
 			expectedOrigin = "https://" + r.Host
 		}
 		if o.publicURL != "" {
 			expectedOrigin = strings.TrimSuffix(o.publicURL, "/")
-		}
-		if origin := r.Header.Get("Origin"); origin != "" && origin != expectedOrigin {
-			http.Error(w, "same-origin request required", 403)
-			return
 		}
 		validHost := loopbackHost(r.Host)
 		if o.publicURL != "" {
@@ -221,13 +226,32 @@ func webHandler(o options, store *workspace.Store, assets fs.FS, password string
 			http.Error(w, "unexpected Host", 403)
 			return
 		}
+		if basePath != "/" && !strings.HasPrefix(r.URL.Path, basePath) {
+			http.NotFound(w, r)
+			return
+		}
+		subPath := r.URL.Path
+		if basePath != "/" {
+			subPath = strings.TrimPrefix(r.URL.Path, strings.TrimSuffix(basePath, "/"))
+		}
+		if strings.HasPrefix(subPath, "/viewer/") {
+			r2 := r.Clone(r.Context())
+			r2.URL.Path = subPath
+			store.ServeViewerContent(w, r2)
+			return
+		}
+
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cache-Control", "no-store")
+		if origin := r.Header.Get("Origin"); origin != "" && origin != expectedOrigin {
+			http.Error(w, "same-origin request required", 403)
+			return
+		}
 		// Use the configured external scheme behind a trusted TLS proxy.
 		// Forwarded headers don't enable HTTPS cookie authentication.
 		if password != "" && !auth.authorize(w, r, basePath, strings.HasPrefix(expectedOrigin, "https://")) {
-			return
-		}
-		if basePath != "/" && !strings.HasPrefix(r.URL.Path, basePath) {
-			http.NotFound(w, r)
 			return
 		}
 		// The file server can also serve index.html directly.
@@ -274,6 +298,12 @@ func runService(ctx context.Context, o options) error {
 	}
 	store := workspace.New(o.shell, env)
 	defer store.Close()
+	store.SetNativeSocket(o.socket)
+	if o.viewerPolicy != "" {
+		if err := store.SetViewerPolicy(workspace.ViewerPolicy(o.viewerPolicy)); err != nil {
+			return err
+		}
+	}
 	wasm, err := fs.ReadFile(web.Assets(), "static/js/ghostty-vt.wasm")
 	if err != nil {
 		return err

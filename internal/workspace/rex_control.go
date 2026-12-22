@@ -23,13 +23,14 @@ const (
 )
 
 type rexServer struct {
-	store       *Store
-	instance    string
-	started     time.Time
-	ticketMu    sync.Mutex
-	tickets     map[[16]byte]rexTicket
-	controls    chan struct{}
-	dataStreams chan struct{}
+	store         *Store
+	instance      string
+	scopedSession string
+	started       time.Time
+	ticketMu      sync.Mutex
+	tickets       map[[16]byte]rexTicket
+	controls      chan struct{}
+	dataStreams   chan struct{}
 }
 
 type rexClient struct {
@@ -45,14 +46,24 @@ type workspaceEvent struct {
 }
 
 func (s *Store) RexHandler() http.Handler {
+	return s.newRexHandler("")
+}
+
+func (s *Store) scopedRexHandler(sessionID string) http.Handler {
+	return s.newRexHandler(sessionID)
+}
+
+func (s *Store) newRexHandler(scopedSession string) http.Handler {
 	server := &rexServer{
-		store: s, instance: uuid(), started: time.Now().UTC(),
+		store: s, instance: uuid(), scopedSession: scopedSession, started: time.Now().UTC(),
 		tickets: make(map[[16]byte]rexTicket), controls: make(chan struct{}, 32), dataStreams: make(chan struct{}, 96),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/help", serveRexPaneHelp)
 	mux.HandleFunc("GET /api/control", server.control)
-	mux.HandleFunc("GET /api/data", server.data)
+	if scopedSession == "" {
+		mux.HandleFunc("GET /api/data", server.data)
+	}
 	return mux
 }
 
@@ -201,7 +212,7 @@ func (s *rexServer) control(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			if client.all || client.attached[event.session] {
+			if (s.scopedSession == "" || event.session == s.scopedSession) && (client.all || client.attached[event.session]) {
 				seq++
 				if writeRex(ws, fields{"type": "event", "seq": seq, "payload": event.body}) != nil {
 					return
@@ -244,9 +255,12 @@ func rexErrorFields(err error) fields {
 	}
 	var api *apiError
 	if errors.As(err, &api) {
-		code := map[int]string{400: "bad_request", 404: "not_found", 409: "conflict"}[api.status]
+		code := map[int]string{400: "bad_request", 403: "refused", 404: "not_found", 409: "conflict"}[api.status]
 		if api.msg == "session not found" {
 			code = "session_not_found"
+		}
+		if code == "" {
+			code = "internal"
 		}
 		return fields{"code": code, "message": api.msg, "status": api.status}
 	}
@@ -314,17 +328,38 @@ type rexArgs struct {
 type rexLayout struct {
 	Block *struct {
 		Flavor  string `json:"flavor"`
+		Label   string `json:"label"`
 		Options struct {
 			Command []string `json:"command"`
 			Input   string   `json:"initial_input"`
+			Path    string   `json:"path"`
+			URL     string   `json:"url"`
+			Title   string   `json:"title"`
+			Watch   *bool    `json:"watch"`
 		} `json:"options"`
 	} `json:"block"`
 	Split json.RawMessage `json:"split"`
 }
 
 func (l rexLayout) supported() bool {
-	return len(l.Split) == 0 && (l.Block == nil ||
-		(l.Block.Flavor == rexShellFlavor && len(l.Block.Options.Command) == 0 && l.Block.Options.Input == ""))
+	if len(l.Split) != 0 {
+		return false
+	}
+	if l.Block == nil {
+		return true
+	}
+	if l.Block.Flavor == rexShellFlavor {
+		return len(l.Block.Options.Command) == 0 && l.Block.Options.Input == ""
+	}
+	if l.Block.Flavor == rexViewerFlavor {
+		return len(l.Block.Options.Command) == 0 && l.Block.Options.Input == ""
+	}
+	return false
+}
+
+func (l rexLayout) isViewerOnly() bool {
+	return len(l.Split) == 0 && l.Block != nil && l.Block.Flavor == rexViewerFlavor &&
+		len(l.Block.Options.Command) == 0 && l.Block.Options.Input == ""
 }
 
 type rexDataSource struct {
@@ -333,11 +368,40 @@ type rexDataSource struct {
 	Subprotocol string `json:"subprotocol"`
 }
 
+func (s *rexServer) scopedSummaries() []fields {
+	if s.scopedSession == "" {
+		return s.store.summaries()
+	}
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	if item := s.store.find(s.scopedSession); item != nil {
+		return []fields{item.summary()}
+	}
+	return []fields{}
+}
+
+func (s *rexServer) checkScopedSession(sessionID string) (string, error) {
+	if s.scopedSession == "" {
+		return sessionID, nil
+	}
+	if sessionID == "" {
+		return s.scopedSession, nil
+	}
+	if sessionID != s.scopedSession {
+		return "", &rexError{"refused", "sandbox IPC is restricted to its own session", 403}
+	}
+	return sessionID, nil
+}
+
 func (s *rexServer) call(c *rexClient, method string, payload json.RawMessage) (fields, error) {
+	sandboxCaller := s.scopedSession != ""
 	switch method {
 	case "session.move_block", "session.swap_blocks", "session.zoom_block":
 		a, err := parseRexPaneAction(method, payload)
 		if err != nil {
+			return nil, err
+		}
+		if _, err := s.checkScopedSession(a.Session); err != nil {
 			return nil, err
 		}
 		if !c.all && !c.attached[a.Session] {
@@ -349,6 +413,9 @@ func (s *rexServer) call(c *rexClient, method string, payload json.RawMessage) (
 	if len(payload) != 0 && json.Unmarshal(payload, &a) != nil {
 		return nil, invalid("arguments")
 	}
+	if sandboxCaller && a.Session != "" && a.Session != s.scopedSession {
+		return nil, &rexError{"refused", "sandbox IPC is restricted to its own session", 403}
+	}
 	switch method {
 	case "target.resolve":
 		return s.resolveTargets(payload)
@@ -356,17 +423,23 @@ func (s *rexServer) call(c *rexClient, method string, payload json.RawMessage) (
 		return fields{"rex_version": "0.1.0-rexweb.1", "platform": runtime.GOOS + "_" + runtime.GOARCH,
 			"api_revision": rexRevision, "api_min_revision": rexRevision, "dirty": false}, nil
 	case "server.status":
-		return s.status(len(s.store.summaries())), nil
+		return s.status(len(s.scopedSummaries())), nil
 	case "server.whoami":
-		return fields{"principal": fields{"kind": "anonymous", "transport": "tcp"}}, nil
+		kind := "anonymous"
+		transport := "tcp"
+		if sandboxCaller {
+			kind = "peer"
+			transport = "unix"
+		}
+		return fields{"principal": fields{"kind": kind, "transport": transport, "display": kind}}, nil
 	case "hosts.list":
 		return fields{"hosts": []fields{}}, nil
 	case "client.keymap":
 		return s.keymap(payload)
 	case "block_creator.list":
-		return fields{"creators": []fields{s.creator()}}, nil
+		return fields{"creators": []fields{s.creator(), viewerCreatorDescriptor(s.store.hostID)}}, nil
 	case "session.list":
-		return fields{"sessions": s.store.summaries()}, nil
+		return fields{"sessions": s.scopedSummaries()}, nil
 	case "session.attach_all", "session.bootstrap":
 		if a.EventScope != "session" && a.EventScope != "all" {
 			return nil, invalid("event scope")
@@ -375,36 +448,55 @@ func (s *rexServer) call(c *rexClient, method string, payload json.RawMessage) (
 		if method == "session.bootstrap" {
 			return s.bootstrap(c, a), nil
 		}
-		return fields{"sessions": s.store.summaries()}, nil
+		return fields{"sessions": s.scopedSummaries()}, nil
 	case "session.attach", "session.view":
-		return s.view(c, a.Session, method == "session.attach")
+		sid, err := s.checkScopedSession(a.Session)
+		if err != nil {
+			return nil, err
+		}
+		return s.view(c, sid, method == "session.attach")
 	case "session.detach":
-		delete(c.attached, a.Session)
-		s.release(c, a.Session)
+		sid, err := s.checkScopedSession(a.Session)
+		if err != nil {
+			return nil, err
+		}
+		delete(c.attached, sid)
+		s.release(c, sid)
 		return fields{}, nil
 	case "session.create":
+		if sandboxCaller {
+			return nil, &rexError{"refused", "sandbox IPC cannot create sessions", 403}
+		}
 		if len(a.Initial) > 1 || (len(a.Initial) == 1 && !a.Initial[0].Layout.supported()) {
-			return nil, unsupported("only one initial shell tab is supported")
+			return nil, unsupported("only one initial shell or viewer tab is supported")
 		}
+		act := action{Op: "create", Label: a.Label, WindowLabel: a.WindowLabel}
 		if len(a.Initial) == 1 {
-			a.WindowLabel = a.Initial[0].WindowLabel
+			act.WindowLabel = a.Initial[0].WindowLabel
+			applyLayoutBlockToAction(&act, a.Initial[0].Layout)
 		}
-		return s.store.mutate(action{Op: "create", Label: a.Label, WindowLabel: a.WindowLabel})
+		return s.store.mutate(act)
 	case "client.set_label":
 		return fields{}, nil
+	}
+	if sandboxCaller && a.Session == "" {
+		a.Session = s.scopedSession
 	}
 	if !c.all && !c.attached[a.Session] && a.Session != "" {
 		return nil, &rexError{"conflict", "attach to the session first", 409}
 	}
 
 	switch method {
-	case "session.destroy", "session.set_label", "session.set_window_label", "session.new_window",
+	case "session.destroy", "session.set_label", "session.set_window_label", "session.set_block_label", "session.new_window",
 		"session.focus_window", "session.focus_block", "session.close_window", "block.close",
 		"session.new_split", "session.resize_pane":
 		return s.mutate(method, a)
 	case "session.describe_block", "session.list_blocks":
 		return s.describeBlocks(a, method == "session.describe_block")
 	case "data.connect":
+		if sandboxCaller {
+			return nil, &rexError{"refused", "sandbox IPC cannot stream terminal data", 403}
+		}
 		if !c.attached[a.Session] {
 			return nil, &rexError{"conflict", "attach to the session first", 409}
 		}
@@ -421,10 +513,28 @@ func (s *rexServer) call(c *rexClient, method string, payload json.RawMessage) (
 			return nil, &rexError{"conflict", "attach to the session first", 409}
 		}
 		return s.ownership(c, a, method == "session.own_block")
-	case "client.key", "block.event", "block.method":
+	case "client.key", "block.event":
+		if sandboxCaller {
+			return nil, &rexError{"refused", "sandbox IPC cannot send terminal input", 403}
+		}
+		return s.terminalCall(c, method, a)
+	case "block.method":
+		if s.store.isViewerBlock(a.Session, a.Block) {
+			return s.store.viewerMethodCall(a.Session, a.Block, a.Method, a.Args, sandboxCaller)
+		}
+		if sandboxCaller {
+			return nil, &rexError{"refused", "sandbox IPC may only invoke viewer block methods", 403}
+		}
 		return s.terminalCall(c, method, a)
 	default:
+		if strings.HasPrefix(method, rexViewerCreator+".") {
+			sub := strings.TrimPrefix(method, rexViewerCreator+".")
+			return s.store.viewerMethodCall(a.Session, a.Block, sub, a.Args, sandboxCaller)
+		}
 		if strings.HasPrefix(method, rexTerminalCreator+".") {
+			if sandboxCaller {
+				return nil, &rexError{"refused", "sandbox IPC cannot invoke terminal methods", 403}
+			}
 			a.Method = strings.TrimPrefix(method, rexTerminalCreator+".")
 			return s.terminalCall(c, "block.method", a)
 		}
@@ -432,16 +542,60 @@ func (s *rexServer) call(c *rexClient, method string, payload json.RawMessage) (
 	}
 }
 
+func (s *Store) isViewerBlock(sessionID, blockID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	item := s.find(sessionID)
+	if item == nil {
+		return false
+	}
+	if blockID == "" {
+		for _, w := range item.tabs {
+			if w.id == item.active {
+				blockID = w.focused
+				break
+			}
+		}
+	}
+	return item.viewers[blockID] != nil
+}
+
+func applyLayoutBlockToAction(act *action, layout rexLayout) {
+	if layout.Block == nil {
+		return
+	}
+	act.Flavor = layout.Block.Flavor
+	if layout.Block.Label != "" {
+		act.Label = layout.Block.Label
+	}
+	act.Path = layout.Block.Options.Path
+	act.URL = layout.Block.Options.URL
+	act.Title = layout.Block.Options.Title
+	act.Watch = layout.Block.Options.Watch
+}
+
 func unsupported(message string) *rexError { return &rexError{"not_supported", message, 400} }
 
 func (s *rexServer) mutate(method string, a rexArgs) (fields, error) {
+	sandboxCaller := s.scopedSession != ""
+	if sandboxCaller {
+		switch method {
+		case "session.destroy", "session.close_window":
+			return nil, &rexError{"refused", "sandbox IPC cannot destroy sessions or close windows", 403}
+		case "session.new_window", "session.new_split":
+			if !a.Layout.isViewerOnly() {
+				return nil, &rexError{"refused", "sandbox IPC may only create viewer blocks", 403}
+			}
+		}
+	}
 	ops := map[string]string{
 		"session.destroy": "destroy", "session.set_label": "rename", "session.set_window_label": "rename-window",
-		"session.new_window": "new-window", "session.focus_window": "focus-window", "session.focus_block": "focus-block",
+		"session.set_block_label": "rename-block",
+		"session.new_window":      "new-window", "session.focus_window": "focus-window", "session.focus_block": "focus-block",
 		"session.close_window": "close-window", "block.close": "close-block", "session.new_split": "split", "session.resize_pane": "resize-split",
 	}
 	if (method == "session.new_window" || method == "session.new_split") && !a.Layout.supported() {
-		return nil, unsupported("only a single interactive shell can be opened")
+		return nil, unsupported("only a single interactive shell or viewer block can be opened")
 	}
 	s.store.mu.Lock()
 	item := s.store.find(a.Session)
@@ -465,12 +619,21 @@ func (s *rexServer) mutate(method string, a rexArgs) (fields, error) {
 			}
 		}
 	}
+	if sandboxCaller && method == "block.close" && item.viewers[blockID] == nil {
+		s.store.mu.Unlock()
+		return nil, &rexError{"refused", "sandbox IPC may only close viewer blocks", 403}
+	}
 	s.store.mu.Unlock()
-	return s.store.mutate(action{
+	act := action{
 		Op: ops[method], Session: a.Session, Window: windowID, Block: blockID,
 		Label: a.Label, WindowLabel: a.WindowLabel, Side: a.Side, Focus: a.Focus,
 		Direction: a.Direction, Before: a.Before, After: a.After, Ratio: a.Ratio,
-	})
+		SandboxCaller: sandboxCaller,
+	}
+	if method == "session.new_window" || method == "session.new_split" {
+		applyLayoutBlockToAction(&act, a.Layout)
+	}
+	return s.store.mutate(act)
 }
 
 func (s *rexServer) view(c *rexClient, id string, attach bool) (fields, error) {
@@ -494,7 +657,16 @@ func (s *rexServer) view(c *rexClient, id string, attach bool) (fields, error) {
 func (s *rexServer) bootstrap(c *rexClient, a rexArgs) fields {
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
-	list := s.store.summariesLocked()
+	var list []fields
+	if s.scopedSession != "" {
+		if item := s.store.find(s.scopedSession); item != nil {
+			list = []fields{item.summary()}
+		} else {
+			list = []fields{}
+		}
+	} else {
+		list = s.store.summariesLocked()
+	}
 	result := fields{
 		"client_id": c.id, "server_status": s.status(len(list)), "attach_all": fields{"sessions": list},
 		"selected_session": nil, "attached_sessions": []fields{}, "data_tickets": []fields{},
@@ -502,29 +674,38 @@ func (s *rexServer) bootstrap(c *rexClient, a rexArgs) fields {
 	var attached, tickets []fields
 	attach := func(item *session) fields {
 		c.attached[item.ID] = true
-		for _, source := range a.DataTickets {
-			if source.Creator != rexTerminalCreator || source.Ref != "terminal" ||
-				(source.Subprotocol != "" && source.Subprotocol != rexDataProtocol) {
-				continue
-			}
-			for _, p := range item.panes {
-				if ticket, err := s.issueTicket(c, item.ID, p); err == nil {
-					ticket["session_id"], ticket["block_id"], ticket["data_ref_id"] = item.ID, p.id, source.Ref
-					tickets = append(tickets, ticket)
+		if s.scopedSession == "" {
+			for _, source := range a.DataTickets {
+				if source.Creator != rexTerminalCreator || source.Ref != "terminal" ||
+					(source.Subprotocol != "" && source.Subprotocol != rexDataProtocol) {
+					continue
 				}
+				for _, p := range item.panes {
+					if ticket, err := s.issueTicket(c, item.ID, p); err == nil {
+						ticket["session_id"], ticket["block_id"], ticket["data_ref_id"] = item.ID, p.id, source.Ref
+						tickets = append(tickets, ticket)
+					}
+				}
+				break
 			}
-			break
 		}
 		return fields{"session": item.summary(), "view": item.view(s.store.hostID)}
 	}
 	if a.AttachIDs != nil {
 		for _, id := range *a.AttachIDs {
+			if s.scopedSession != "" && id != s.scopedSession {
+				continue
+			}
 			if item := s.store.find(id); item != nil && !c.attached[id] {
 				attached = append(attached, attach(item))
 			}
 		}
 		if len(attached) != 0 {
 			result["attached_sessions"] = attached
+		}
+	} else if s.scopedSession != "" {
+		if item := s.store.find(s.scopedSession); item != nil {
+			result["selected_session"] = attach(item)
 		}
 	} else if len(s.store.sessions) != 0 {
 		item := s.store.find(a.Preferred)
@@ -551,28 +732,36 @@ func (s *rexServer) ownership(c *rexClient, a rexArgs, own bool) (fields, error)
 		for id := range item.panes {
 			ids = append(ids, id)
 		}
+		for id := range item.viewers {
+			ids = append(ids, id)
+		}
 		slices.Sort(ids)
 	}
 	for _, id := range ids {
-		if item.panes[id] == nil {
+		if item.panes[id] == nil && item.viewers[id] == nil {
 			return nil, missing("pane")
 		}
 	}
 	blocks := make([]fields, 0, len(ids))
 	changed := false
 	for _, id := range ids {
-		p := item.panes[id]
-		previous := p.owner
-		if own && (a.Mode != "request" || p.owner == "") {
-			p.owner = c.id
+		var curOwner *string
+		if p := item.panes[id]; p != nil {
+			curOwner = &p.owner
+		} else {
+			curOwner = &item.viewers[id].owner
 		}
-		if !own && p.owner == c.id {
-			p.owner = ""
+		previous := *curOwner
+		if own && (a.Mode != "request" || *curOwner == "") {
+			*curOwner = c.id
 		}
-		changed = changed || previous != p.owner
+		if !own && *curOwner == c.id {
+			*curOwner = ""
+		}
+		changed = changed || previous != *curOwner
 		block := fields{"block_id": id, "owner": nil}
-		if p.owner != "" {
-			block["owner"] = p.owner
+		if *curOwner != "" {
+			block["owner"] = *curOwner
 		}
 		blocks = append(blocks, block)
 	}
@@ -594,6 +783,11 @@ func (s *rexServer) release(c *rexClient, id string) {
 		for _, p := range item.panes {
 			if p.owner == c.id {
 				p.owner, changed = "", true
+			}
+		}
+		for _, v := range item.viewers {
+			if v.owner == c.id {
+				v.owner, changed = "", true
 			}
 		}
 		if changed {

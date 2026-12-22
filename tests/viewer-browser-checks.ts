@@ -1,0 +1,663 @@
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import {
+  chromium,
+  firefox,
+  webkit,
+  type Browser,
+  type BrowserType,
+} from "../web/node_modules/playwright";
+
+const ONE_BY_ONE_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+const MINIMAL_PDF = Buffer.from(
+  "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 200 200]/Parent 2 0 R>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000052 00000 n \n0000000101 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n164\n%%EOF\n",
+);
+
+export async function checkViewerPanes(engine: BrowserType = chromium) {
+  const scratch = await mkdtemp("/tmp/rexweb-viewer-browser.");
+  const work = join(scratch, "work");
+  const runDir = join(scratch, "run");
+  await mkdir(runDir, { mode: 0o700 });
+  await mkdir(work, { mode: 0o700 });
+
+  const cert = join(scratch, "cert.pem");
+  const key = join(scratch, "key.pem");
+  const passwordFile = join(scratch, "password");
+  const password = "viewer-test-password-012345";
+  await writeFile(passwordFile, password, { mode: 0o600 });
+
+  const certgen = Bun.spawnSync(
+    [
+      "openssl",
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      key,
+      "-out",
+      cert,
+      "-days",
+      "1",
+      "-subj",
+      "/CN=127.0.0.1",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1,DNS:localhost",
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  assert.equal(certgen.exitCode, 0, "TLS cert generation failed");
+
+  await mkdir(join(work, "site", "assets"), { recursive: true, mode: 0o700 });
+  await writeFile(
+    join(work, "site", "assets", "style.css"),
+    "body { background: rgb(18, 52, 86); color: #fff; }",
+  );
+  await writeFile(join(work, "site", "assets", "pixel.png"), ONE_BY_ONE_PNG);
+  await writeFile(
+    join(work, "site", "assets", "shape.svg"),
+    '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="24"><rect width="32" height="24" fill="#3fb950"/></svg>',
+  );
+  await writeFile(
+    join(work, "site", "assets", "app.js"),
+    `window.addEventListener("load", async () => {
+      let parentBlocked = false;
+      try { void window.parent.document.title; } catch { parentBlocked = true; }
+      let cookieBlocked = false;
+      try { void document.cookie; } catch { cookieBlocked = true; }
+      let apiBlocked = false;
+      try {
+        const res = await fetch("/rex/api/sessions", { method: "POST" });
+        apiBlocked = !res.ok;
+      } catch {
+        apiBlocked = true;
+      }
+      const img = document.getElementById("px");
+      const svg = document.getElementById("sv");
+      if (img && img.decode) await img.decode().catch(() => {});
+      if (svg && svg.decode) await svg.decode().catch(() => {});
+      document.body.dataset.probe = JSON.stringify({
+        version: document.body.dataset.ver,
+        origin: window.origin,
+        parentBlocked,
+        cookieBlocked,
+        apiBlocked,
+        bg: getComputedStyle(document.body).backgroundColor,
+        imgW: img ? img.naturalWidth : 0,
+        svgW: svg ? svg.naturalWidth : 0,
+      });
+    });`,
+  );
+  await writeFile(
+    join(work, "site", "index.html"),
+    '<!doctype html><html><head><link rel="stylesheet" href="./assets/style.css"><script defer src="./assets/app.js"></script></head><body data-ver="v1"><img id="px" src="./assets/pixel.png"><img id="sv" src="./assets/shape.svg"><h1>Report v1</h1></body></html>',
+  );
+  await writeFile(join(work, "doc.pdf"), MINIMAL_PDF);
+  await writeFile(
+    join(work, "clip.mp4"),
+    Buffer.from("00000018667479706d703432000000006d70343269736f6d", "hex"),
+  );
+  await writeFile(
+    join(work, "tetra.stl"),
+    [
+      "solid tetra",
+      "facet normal 0 0 -1",
+      "  outer loop",
+      "    vertex 0 0 0",
+      "    vertex 10 0 0",
+      "    vertex 0 20 0",
+      "  endloop",
+      "endfacet",
+      "facet normal 0 -1 0",
+      "  outer loop",
+      "    vertex 0 0 0",
+      "    vertex 0 0 15",
+      "    vertex 10 0 0",
+      "  endloop",
+      "endfacet",
+      "facet normal -1 0 0",
+      "  outer loop",
+      "    vertex 0 0 0",
+      "    vertex 0 20 0",
+      "    vertex 0 0 15",
+      "  endloop",
+      "endfacet",
+      "facet normal 0.6 0.3 0.4",
+      "  outer loop",
+      "    vertex 10 0 0",
+      "    vertex 0 0 15",
+      "    vertex 0 20 0",
+      "  endloop",
+      "endfacet",
+      "endsolid tetra",
+      "",
+    ].join("\n"),
+  );
+  await mkdir(join(work, "cad", "scene"), { recursive: true, mode: 0o700 });
+  await writeFile(
+    join(work, "cad", "scene", "index.html"),
+    `<!doctype html><html><head>
+      <script type="importmap">{"imports":{"three":"./_vendor/three/three.module.js","three/addons":"./_vendor/three/addons.js"}}</script>
+    </head><body><script type="module">
+      import * as THREE from "three";
+      import { OrbitControls, STLLoader } from "three/addons";
+      const geom = new STLLoader().parse("solid t\\nfacet normal 0 0 1\\nouter loop\\nvertex 0 0 0\\nvertex 2 0 0\\nvertex 0 3 0\\nendloop\\nendfacet\\nendsolid t");
+      document.body.dataset.threeProbe = JSON.stringify({
+        rev: THREE.REVISION,
+        singleton: geom instanceof THREE.BufferGeometry,
+        verts: geom.getAttribute("position").count,
+        orbit: typeof OrbitControls === "function",
+      });
+    </script></body></html>`,
+  );
+
+  // Bind to port 0 first to discover the ephemeral port? No: -public-url needs exact host:port,
+  // or loopbackHost allows https://127.0.0.1:<port> when -public-url is omitted on loopback!
+  const server = Bun.spawn(
+    [
+      resolve("bin/rexweb"),
+      "-mode",
+      "web",
+      "-listen",
+      "127.0.0.1:0",
+      "-base-path",
+      "/rex/",
+      "-password-file",
+      passwordFile,
+      "-tls-cert",
+      cert,
+      "-tls-key",
+      key,
+      "-session-socket",
+      join(runDir, "session.sock"),
+      "-workspace",
+      work,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  let logs = "";
+  void (async () => {
+    for await (const chunk of server.stderr)
+      logs += new TextDecoder().decode(chunk);
+  })();
+
+  let browser: Browser | undefined;
+  try {
+    for (let i = 0; i < 100 && !logs.includes("Ready:"); i++) {
+      assert(server.exitCode === null, logs);
+      await Bun.sleep(50);
+    }
+    const addr = logs.match(/Web listener at (\S+)/)?.[1];
+    assert(addr, "missing listener address: " + logs);
+    const origin = `https://${addr}`;
+
+    browser = await engine.launch();
+    const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      httpCredentials: { username: "rexweb", password },
+      viewport: { width: 1180, height: 760 },
+    });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    const recordError = (err: unknown) => {
+      const text = String(err);
+      if (!text.includes("/rex/api/sessions")) errors.push(text);
+    };
+    page.on("pageerror", recordError);
+
+    await page.goto(`${origin}/rex/`);
+    await page.locator(".webterm-terminal.-connected").waitFor();
+
+    // Clear HTTP Basic credentials on a fresh context sharing only the HTTPS session cookie
+    // to prove opaque-origin iframe subresources work under SameSite=Lax cookie auth.
+    const cookies = await context.cookies();
+    assert(
+      cookies.some((c) => c.name === "__Secure-rexweb-session"),
+      "missing HTTPS session cookie",
+    );
+    const cookieOnly = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1180, height: 760 },
+    });
+    await cookieOnly.addCookies(cookies);
+    await page.close();
+    await context.close();
+
+    const viewerPage = await cookieOnly.newPage();
+    viewerPage.on("pageerror", recordError);
+    let terminalSocketOpens = 0;
+    viewerPage.on("websocket", (ws) => {
+      if (ws.url().includes("/api/terminal")) terminalSocketOpens++;
+    });
+    await viewerPage.goto(`${origin}/rex/`);
+    await viewerPage.locator(".webterm-terminal.-connected").waitFor();
+
+    // 1. Open HTML viewer from inside the sandboxed terminal shell via `rexweb view`.
+    await viewerPage.locator(".webterm-terminal").click();
+    await viewerPage.keyboard.insertText("rexweb view site/index.html");
+    await viewerPage.keyboard.press("Enter");
+
+    await viewerPage.locator(".pane.-viewer iframe.viewer-frame").waitFor();
+    let probe: Record<string, unknown> | null = null;
+    for (let i = 0; i < 80; i++) {
+      const htmlFrame = viewerPage
+        .frames()
+        .find(
+          (f) =>
+            f.url().includes("/rex/viewer/") &&
+            f.url().includes("site/index.html"),
+        );
+      if (htmlFrame) {
+        const raw = await htmlFrame
+          .evaluate(() => document.body?.dataset?.probe ?? "")
+          .catch(() => "");
+        if (raw) {
+          probe = JSON.parse(raw);
+          break;
+        }
+      }
+      await viewerPage.waitForTimeout(50);
+    }
+    assert(probe, "sandboxed HTML viewer iframe did not finish probe");
+    assert.equal(probe.version, "v1");
+    assert.equal(
+      probe.origin,
+      "null",
+      "viewer HTML was not opaque-origin sandboxed",
+    );
+    assert.equal(probe.parentBlocked, true, "viewer HTML accessed parent DOM");
+    assert.equal(probe.cookieBlocked, true, "viewer HTML accessed cookies");
+    assert.equal(probe.apiBlocked, true, "viewer HTML accessed /api/sessions");
+    assert.equal(
+      probe.bg,
+      "rgb(18, 52, 86)",
+      "relative CSS subresource failed",
+    );
+    assert.equal(probe.imgW, 1, "relative PNG subresource failed");
+    assert.equal(probe.svgW, 32, "relative SVG subresource failed");
+
+    // 2. Live file-watch auto-reload updates the iframe when site/index.html changes.
+    await writeFile(
+      join(work, "site", "index.html"),
+      '<!doctype html><html><head><link rel="stylesheet" href="./assets/style.css"><script defer src="./assets/app.js"></script></head><body data-ver="v2"><img id="px" src="./assets/pixel.png"><img id="sv" src="./assets/shape.svg"><h1>Report v2</h1></body></html>',
+    );
+    let reloadedVersion = "";
+    for (let i = 0; i < 80; i++) {
+      const htmlFrame = viewerPage
+        .frames()
+        .find(
+          (f) =>
+            f.url().includes("/rex/viewer/") &&
+            f.url().includes("site/index.html"),
+        );
+      if (htmlFrame) {
+        const raw = await htmlFrame
+          .evaluate(() => document.body?.dataset?.probe ?? "")
+          .catch(() => "");
+        if (raw) {
+          reloadedVersion = JSON.parse(raw).version;
+          if (reloadedVersion === "v2") break;
+        }
+      }
+      await viewerPage.waitForTimeout(60);
+    }
+    assert.equal(
+      reloadedVersion,
+      "v2",
+      "viewer did not auto-reload modified HTML",
+    );
+
+    // 3. Switch the same viewer pane in place to an SVG image and test Fit <-> 1:1 toggle.
+    await viewerPage.locator(".webterm-terminal").click();
+    await viewerPage.keyboard.insertText(
+      "rexweb view site/assets/shape.svg --reuse --no-focus",
+    );
+    await viewerPage.keyboard.press("Enter");
+    await viewerPage.locator(".pane.-viewer img.viewer-image").waitFor();
+    await viewerPage.waitForFunction(() =>
+      document
+        .querySelector(".pane.-viewer .pane-status")
+        ?.textContent?.includes("32×24"),
+    );
+    const fitBtn = viewerPage.locator(".pane.-viewer .viewer-fit-button");
+    assert.equal(await fitBtn.textContent(), "Fit");
+    await fitBtn.click();
+    assert.equal(await fitBtn.textContent(), "1:1");
+    assert.equal(
+      await viewerPage
+        .locator(".pane.-viewer .viewer-stage.-image")
+        .getAttribute("data-zoom"),
+      "actual",
+    );
+
+    // 4. Switch in place to PDF and verify unsandboxed PDF frame + capability URL Range support.
+    await viewerPage.locator(".webterm-terminal").click();
+    await viewerPage.keyboard.insertText(
+      "rexweb view doc.pdf --reuse --no-focus",
+    );
+    await viewerPage.keyboard.press("Enter");
+    await viewerPage.waitForFunction(() => {
+      const f = document.querySelector<HTMLIFrameElement>(
+        ".pane.-viewer iframe.viewer-frame",
+      );
+      return !!f && f.src.includes("doc.pdf") && !f.hasAttribute("sandbox");
+    });
+    const pdfSrc = await viewerPage
+      .locator(".pane.-viewer iframe.viewer-frame")
+      .getAttribute("src");
+    assert(pdfSrc, "missing PDF iframe src");
+
+    // 5. Switch in place to MP4 video and verify <video> stage + HTTP 206 Range streaming.
+    await viewerPage.locator(".webterm-terminal").click();
+    await viewerPage.keyboard.insertText(
+      "rexweb view clip.mp4 --reuse --no-focus",
+    );
+    await viewerPage.keyboard.press("Enter");
+    const videoEl = viewerPage.locator(".pane.-viewer video.viewer-video");
+    await videoEl.waitFor();
+    const videoSrc = await videoEl.getAttribute("src");
+    assert(videoSrc, "missing video src");
+    const rangeRes = await fetch(videoSrc, {
+      headers: { Range: "bytes=0-7" },
+      tls: { rejectUnauthorized: false },
+    });
+    assert.equal(
+      rangeRes.status,
+      206,
+      "video endpoint did not return 206 Partial Content",
+    );
+    assert.equal((await rangeRes.arrayBuffer()).byteLength, 8);
+
+    // 5b. Switch in place to 3D STL model and verify Three.js mesh rendering + Wire toggle.
+    await viewerPage.locator(".webterm-terminal").click();
+    await viewerPage.keyboard.insertText(
+      "rexweb view tetra.stl --reuse --no-focus",
+    );
+    await viewerPage.keyboard.press("Enter");
+    const stlStage = viewerPage.locator(".pane.-viewer .viewer-stage.-stl");
+    await stlStage.waitFor();
+    await viewerPage.waitForFunction(() => {
+      const el = document.querySelector<HTMLElement>(
+        ".pane.-viewer .viewer-stage.-stl",
+      );
+      return (
+        el?.dataset.triangles === "4" &&
+        Number(el?.dataset.renderedFrames ?? "0") >= 1
+      );
+    });
+    const badgeText = await viewerPage
+      .locator(".pane.-viewer .pane-status")
+      .textContent();
+    assert(
+      badgeText?.includes("STL") &&
+        badgeText?.includes("4 tris") &&
+        badgeText?.includes("10×20×15"),
+      `unexpected STL badge: ${JSON.stringify(badgeText)}`,
+    );
+    const wireBtn = stlStage.getByRole("button", { name: "Wire", exact: true });
+    await wireBtn.click();
+    assert.equal(await wireBtn.getAttribute("aria-pressed"), "true");
+
+    // Verify Spin stays bounded (~25fps, no exponential rAF fork-bomb) and stops when toggled off.
+    const spinBtn = stlStage.getByRole("button", { name: "Spin", exact: true });
+    const framesBeforeSpin = Number(
+      (await stlStage.getAttribute("data-rendered-frames")) ?? "0",
+    );
+    await spinBtn.click();
+    assert.equal(await spinBtn.getAttribute("aria-pressed"), "true");
+    await viewerPage.waitForTimeout(320);
+    const framesAfterSpin = Number(
+      (await stlStage.getAttribute("data-rendered-frames")) ?? "0",
+    );
+    const spinDelta = framesAfterSpin - framesBeforeSpin;
+    assert(
+      spinDelta >= 2 && spinDelta <= 16,
+      `STL Spin rendered ${spinDelta} frames in 320ms (expected bounded ~8 frames)`,
+    );
+    await spinBtn.click();
+    assert.equal(await spinBtn.getAttribute("aria-pressed"), "false");
+    await viewerPage.waitForTimeout(60);
+    const framesSettled = Number(
+      (await stlStage.getAttribute("data-rendered-frames")) ?? "0",
+    );
+    await viewerPage.waitForTimeout(180);
+    const framesIdle = Number(
+      (await stlStage.getAttribute("data-rendered-frames")) ?? "0",
+    );
+    assert(
+      framesIdle - framesSettled <= 1,
+      "STL viewer kept rendering frames while idle",
+    );
+
+    // 5c. Switch to nested agent HTML importing vendored Three.js + addons via importmap.
+    await viewerPage.locator(".webterm-terminal").click();
+    await viewerPage.keyboard.insertText(
+      "rexweb view cad/scene/index.html --reuse --no-focus",
+    );
+    await viewerPage.keyboard.press("Enter");
+    let threeProbe: Record<string, unknown> | null = null;
+    for (let i = 0; i < 80; i++) {
+      const f = viewerPage
+        .frames()
+        .find(
+          (fr) =>
+            fr.url().includes("/rex/viewer/") &&
+            fr.url().includes("cad/scene/index.html"),
+        );
+      if (f) {
+        const raw = await f
+          .evaluate(() => document.body?.dataset?.threeProbe ?? "")
+          .catch(() => "");
+        if (raw) {
+          threeProbe = JSON.parse(raw);
+          break;
+        }
+      }
+      await viewerPage.waitForTimeout(50);
+    }
+    assert(threeProbe, "agent HTML did not load vendored Three.js");
+    assert.equal(threeProbe.rev, "188");
+    assert.equal(
+      threeProbe.singleton,
+      true,
+      "addons.js and three.module.js did not share singleton THREE instance",
+    );
+    assert.equal(threeProbe.verts, 3);
+    assert.equal(threeProbe.orbit, true);
+
+    // 6. Default trusted-url policy rejects external URLs from inside the sandboxed shell.
+    await viewerPage.locator(".webterm-terminal").click();
+    await viewerPage.keyboard.insertText(
+      "rexweb view https://example.com --reuse || printf 'POLICY-DENIED\\n'",
+    );
+    await viewerPage.keyboard.press("Enter");
+    await viewerPage.waitForTimeout(250);
+    assert(
+      (await viewerPage
+        .locator(".pane.-viewer iframe.viewer-frame")
+        .count()) === 1,
+      "denied URL replaced existing viewer",
+    );
+
+    // 7. Closing the viewer pane revokes its capability URL immediately (404).
+    await viewerPage.locator('.pane.-viewer [aria-label="Close pane"]').click();
+    await viewerPage.locator("#action-submit").click();
+    await viewerPage.waitForFunction(
+      () => document.querySelectorAll(".pane.-viewer").length === 0,
+    );
+    const afterClose = await fetch(videoSrc, {
+      tls: { rejectUnauthorized: false },
+    });
+    assert.equal(
+      afterClose.status,
+      404,
+      "closed viewer capability URL remained accessible",
+    );
+
+    // 8. Switching back to a tab with >200 KiB of scrollback suspends rendering
+    // during replay so intermediate history chunks never scroll past on canvas.
+    await viewerPage.locator(".webterm-terminal").click();
+    await viewerPage.keyboard.insertText(
+      "seq 1 6000 | awk '{printf \"HIST-LINE-%06d-padding-text-to-fill-replay-buffer\\n\", $1}'; printf '\\033]0;REPLAY-DONE\\007'",
+    );
+    await viewerPage.keyboard.press("Enter");
+    await viewerPage.waitForFunction(
+      () =>
+        document.querySelector(".pane-label")?.textContent === "REPLAY-DONE",
+    );
+    await viewerPage
+      .getByRole("button", { name: "New tab", exact: true })
+      .click();
+    await viewerPage.waitForFunction(
+      () => document.querySelectorAll(".window-tab").length === 2,
+    );
+    await viewerPage.locator(".webterm-terminal.-connected").waitFor();
+
+    await viewerPage.evaluate(() => {
+      let nonBlankDrawsBeforeReady = 0;
+      let visibleDrawsBeforeReady = 0;
+      const origFillText = CanvasRenderingContext2D.prototype.fillText;
+      CanvasRenderingContext2D.prototype.fillText = function (...args) {
+        const term = (this.canvas as HTMLCanvasElement)?.closest(
+          ".webterm-terminal",
+        );
+        if (term && !term.classList.contains("-connected")) {
+          if (String(args[0]).trim() !== "") nonBlankDrawsBeforeReady++;
+          if (!term.classList.contains("-replaying")) visibleDrawsBeforeReady++;
+        }
+        return origFillText.apply(this, args);
+      };
+      (window as unknown as Record<string, unknown>).__checkReplayDraws =
+        () => {
+          CanvasRenderingContext2D.prototype.fillText = origFillText;
+          return { nonBlankDrawsBeforeReady, visibleDrawsBeforeReady };
+        };
+    });
+    await viewerPage.locator(".window-tab").first().click();
+    await viewerPage
+      .locator('.window-tab[aria-current="true"]')
+      .filter({ hasText: "Group 1" })
+      .waitFor();
+    await viewerPage.locator(".webterm-terminal.-connected").waitFor();
+    const replayDrawInfo = await viewerPage.evaluate(() =>
+      (
+        window as unknown as {
+          __checkReplayDraws: () => {
+            nonBlankDrawsBeforeReady: number;
+            visibleDrawsBeforeReady: number;
+          };
+        }
+      ).__checkReplayDraws(),
+    );
+    assert.equal(
+      replayDrawInfo.nonBlankDrawsBeforeReady,
+      0,
+      `terminal rendered ${replayDrawInfo.nonBlankDrawsBeforeReady} historical text draws during stream replay before ready`,
+    );
+    assert.equal(
+      replayDrawInfo.visibleDrawsBeforeReady,
+      0,
+      `terminal rendered ${replayDrawInfo.visibleDrawsBeforeReady} visible draws before ready`,
+    );
+
+    // 9. Returning to a browser tab after >45s idle on a standard terminal must
+    // NOT drop the healthy WebSocket or replay history, and must synchronously
+    // restore a discarded/reset 2D canvas backing surface.
+    const socketsBeforeHide = terminalSocketOpens;
+    const wakeRepaint = await viewerPage.evaluate(() => {
+      const term = document.querySelector<HTMLElement>(
+        ".webterm-terminal.-connected",
+      )!;
+      const canvas = term.querySelector("canvas")!;
+      const ctx = canvas.getContext("2d")!;
+      const realNow = Date.now;
+
+      Object.defineProperty(document, "hidden", {
+        configurable: true,
+        value: true,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+
+      // Simulate browser GPU 2D backing-store discard + context state reset + 120s idle sleep.
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      Date.now = () => realNow() + 120_000;
+      try {
+        Reflect.deleteProperty(document, "hidden");
+        document.dispatchEvent(new Event("visibilitychange"));
+      } finally {
+        Date.now = realNow;
+      }
+
+      const stayedConnected = term.classList.contains("-connected");
+      const data = ctx.getImageData(
+        0,
+        0,
+        Math.min(canvas.width, 320),
+        Math.min(canvas.height, 240),
+      ).data;
+      const r0 = data[0],
+        g0 = data[1],
+        b0 = data[2],
+        a0 = data[3];
+      let hasDistinctGlyphPixels = false;
+      for (let i = 4; i < data.length; i += 4) {
+        if (
+          data[i] !== r0 ||
+          data[i + 1] !== g0 ||
+          data[i + 2] !== b0 ||
+          data[i + 3] !== a0
+        ) {
+          hasDistinctGlyphPixels = true;
+          break;
+        }
+      }
+      return { stayedConnected, alpha: a0, hasDistinctGlyphPixels };
+    });
+    assert.equal(
+      terminalSocketOpens,
+      socketsBeforeHide,
+      "standard terminal dropped its WebSocket and replayed on >45s tab return",
+    );
+    assert.equal(
+      wakeRepaint.stayedConnected,
+      true,
+      "standard terminal lost -connected class on tab return",
+    );
+    assert.equal(
+      wakeRepaint.alpha,
+      255,
+      "standard terminal canvas remained transparent after backing-store wipe",
+    );
+    assert.equal(
+      wakeRepaint.hasDistinctGlyphPixels,
+      true,
+      "standard terminal did not repaint glyphs after backing-store wipe",
+    );
+
+    assert.equal(errors.length, 0, "viewer page errors: " + errors.join("\n"));
+    await cookieOnly.close();
+    console.log(
+      `${engine.name()}: Viewer block passed: sandboxed CLI open/reuse, opaque HTML+subresources, STL 3D + vendored Three.js, live reload, SVG zoom, PDF, 206 Range video, policy denial, and token revocation.`,
+    );
+  } finally {
+    await browser?.close();
+    server.kill();
+    await server.exited;
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+if (import.meta.main) {
+  const name =
+    (process.env.VIEWER_BROWSER as "chromium" | "webkit" | "firefox") ||
+    "chromium";
+  const engine = ({ chromium, webkit, firefox } as const)[name];
+  if (!engine) throw new Error(`Unknown VIEWER_BROWSER: ${name}`);
+  await checkViewerPanes(engine);
+}

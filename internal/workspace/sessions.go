@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"rexweb/internal/vt"
@@ -23,14 +24,19 @@ const (
 )
 
 type Store struct {
-	mu       sync.Mutex
-	shell    string
-	sandbox  Sandbox
-	sessions []*session
-	hostID   string
-	watchers map[chan workspaceEvent]struct{}
-	vtEngine *vt.Engine
-	uploads  *uploadRoot
+	mu            sync.Mutex
+	shell         string
+	sandbox       Sandbox
+	rexSocket     string
+	sessions      []*session
+	hostID        string
+	watchers      map[chan workspaceEvent]struct{}
+	vtEngine      *vt.Engine
+	uploads       *uploadRoot
+	viewerRoot    *uploadRoot
+	viewerPolicy  ViewerPolicy
+	viewerByToken map[string]*viewerBlock
+	webAssets     fs.FS
 
 	// Keepalive timings for the browser terminal stream, mirroring the native
 	// rex streams. Set at construction; tests shorten them before serving.
@@ -39,17 +45,21 @@ type Store struct {
 }
 
 type session struct {
-	ID     string `json:"session_id"`
-	Label  string `json:"label"`
-	active string
-	rev    uint64
-	tabs   []*window
-	panes  map[string]*pane
+	ID        string `json:"session_id"`
+	Label     string `json:"label"`
+	active    string
+	rev       uint64
+	nextGroup int
+	tabs      []*window
+	panes     map[string]*pane
+	viewers   map[string]*viewerBlock
+	agentIPC  *sessionAgentIPC
 
 	// Immutable browser layout for this revision, protected by Store.mu.
-	browserView  fields
-	browserRev   uint64
-	browserPanes []*pane
+	browserView    fields
+	browserRev     uint64
+	browserPanes   []*pane
+	browserViewers []*viewerBlock
 }
 
 type window struct {
@@ -68,7 +78,21 @@ type node struct {
 }
 
 func New(shell string, sandbox Sandbox) *Store {
-	return &Store{shell: shell, sandbox: sandbox, hostID: uuid(), watchers: make(map[chan workspaceEvent]struct{}), browserKeepaliveInterval: 15 * time.Second, browserKeepaliveTimeout: 45 * time.Second}
+	return &Store{
+		shell: shell, sandbox: sandbox, hostID: uuid(),
+		watchers:                 make(map[chan workspaceEvent]struct{}),
+		viewerPolicy:             ViewerPolicyTrustedURL,
+		viewerByToken:            make(map[string]*viewerBlock),
+		browserKeepaliveInterval: 15 * time.Second,
+		browserKeepaliveTimeout:  45 * time.Second,
+	}
+}
+
+// SetNativeSocket records the local Rex Unix socket path for host-mode shells.
+func (s *Store) SetNativeSocket(path string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rexSocket = path
 }
 
 // InstanceID identifies this in-memory store for its lifetime.
@@ -104,15 +128,18 @@ func uuid() string {
 func (s *Store) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, session := range s.sessions {
-		for _, pane := range session.panes {
-			pane.close()
-		}
+	for _, item := range s.sessions {
+		item.closeAll()
 	}
 	s.sessions = nil
+	s.viewerByToken = nil
 	if s.uploads != nil {
 		s.uploads.close()
 		s.uploads = nil
+	}
+	if s.viewerRoot != nil {
+		s.viewerRoot.close()
+		s.viewerRoot = nil
 	}
 	if s.vtEngine != nil {
 		s.vtEngine.Close()
@@ -129,26 +156,75 @@ func (s *Store) find(id string) *session {
 	return nil
 }
 
-func (s *Store) newPane() (*pane, error) {
+func (s *Store) totalBlocksLocked() int {
 	count := 0
-	for _, session := range s.sessions {
-		count += len(session.panes)
+	for _, item := range s.sessions {
+		count += len(item.panes) + len(item.viewers)
 	}
-	if count >= maxPanes {
+	return count
+}
+
+func (s *Store) newPane(sessionID, customLabel, agentSock string) (*pane, error) {
+	if s.totalBlocksLocked() >= maxPanes {
 		return nil, &apiError{http.StatusConflict, "pane limit reached"}
 	}
-	return startPane(s.sandbox, s.shell, s.vtEngine)
+	return startPane(s.sandbox, s.shell, s.vtEngine, sessionID, customLabel, agentSock, s.rexSocket)
+}
+
+func (s *session) closeBlock(id string) {
+	if p := s.panes[id]; p != nil {
+		p.close()
+		delete(s.panes, id)
+	}
+	if v := s.viewers[id]; v != nil {
+		v.close()
+		delete(s.viewers, id)
+	}
+}
+
+func (s *session) closeAll() {
+	for _, p := range s.panes {
+		p.close()
+	}
+	for _, v := range s.viewers {
+		v.close()
+	}
+	s.agentIPC.close()
+	s.agentIPC = nil
+}
+
+func (s *session) blockLabel(id string) string {
+	if p := s.panes[id]; p != nil {
+		return p.blockLabel()
+	}
+	if v := s.viewers[id]; v != nil {
+		return v.label
+	}
+	return "shell"
+}
+
+func (s *session) nextGroupLabel() string {
+	s.nextGroup++
+	return fmt.Sprintf("Group %d", s.nextGroup)
+}
+
+func (s *session) addBlockWindow(blockID, defaultName, name string) *window {
+	if strings.TrimSpace(name) != "" {
+		name = strings.TrimSpace(name)
+	} else if defaultName != "" {
+		name = defaultName
+	} else {
+		name = s.nextGroupLabel()
+	}
+	w := &window{id: newID("window"), layerID: newID("layer"), label: name, focused: blockID, root: &node{block: blockID}}
+	s.tabs = append(s.tabs, w)
+	s.active = w.id
+	return w
 }
 
 func (s *session) addWindow(p *pane, name string) *window {
-	if name == "" {
-		name = "Terminal"
-	}
-	w := &window{id: newID("window"), layerID: newID("layer"), label: name, focused: p.id, root: &node{block: p.id}}
-	s.tabs = append(s.tabs, w)
-	s.active = w.id
 	s.panes[p.id] = p
-	return w
+	return s.addBlockWindow(p.id, "", name)
 }
 
 type action struct {
@@ -169,6 +245,12 @@ type action struct {
 	Side           string  `json:"side"`
 	Focus          *bool   `json:"focus"`
 	WindowLabel    string  `json:"window_label"`
+	Flavor         string  `json:"flavor"`
+	Path           string  `json:"path"`
+	URL            string  `json:"url"`
+	Title          string  `json:"title"`
+	Watch          *bool   `json:"watch"`
+	SandboxCaller  bool    `json:"-"`
 }
 
 func (s *Store) mutate(a action) (fields, error) {
@@ -199,17 +281,80 @@ func (s *Store) EnsureDefault() error {
 	return err
 }
 
+func (s *Store) startNewBlockLocked(item *session, a action) (string, string, error) {
+	if a.Flavor == rexViewerFlavor || a.Path != "" || a.URL != "" {
+		if a.Flavor != "" && a.Flavor != rexViewerFlavor {
+			return "", "", invalid("block flavor")
+		}
+		v, err := s.newViewerBlockLocked(item.ID, a.Label, viewerOptions{
+			Path:  a.Path,
+			URL:   a.URL,
+			Title: a.Title,
+			Watch: a.Watch,
+		}, a.SandboxCaller)
+		if err != nil {
+			return "", "", err
+		}
+		if item.viewers == nil {
+			item.viewers = make(map[string]*viewerBlock)
+		}
+		item.viewers[v.id] = v
+		return v.id, v.label, nil
+	}
+	if a.Flavor != "" && a.Flavor != rexShellFlavor {
+		return "", "", invalid("block flavor")
+	}
+	agentSock := ""
+	if item.agentIPC != nil {
+		agentSock = item.agentIPC.path
+	}
+	p, err := s.newPane(item.ID, a.Label, agentSock)
+	if err != nil {
+		return "", "", err
+	}
+	item.panes[p.id] = p
+	return p.id, "", nil
+}
+
 func (s *Store) mutateLocked(a action) (fields, error) {
 	if a.Op == "create" {
 		if len(s.sessions) >= maxSessions {
 			return nil, &apiError{http.StatusConflict, "session limit reached"}
 		}
-		p, err := s.newPane()
+		sessionID := newID("session")
+		agentIPC, err := startSessionAgentIPC(s, sessionID)
 		if err != nil {
 			return nil, err
 		}
-		item := &session{ID: newID("session"), Label: label(a.Label), rev: 1, panes: make(map[string]*pane)}
-		tab := item.addWindow(p, a.WindowLabel)
+		sessionName := label(a.Label)
+		if strings.TrimSpace(a.Label) == "" && len(s.sessions) == 0 {
+			sessionName = "Start"
+		}
+		item := &session{
+			ID:       sessionID,
+			Label:    sessionName,
+			rev:      1,
+			panes:    make(map[string]*pane),
+			viewers:  make(map[string]*viewerBlock),
+			agentIPC: agentIPC,
+		}
+		blockID, defaultWinName, err := s.startNewBlockLocked(item, action{
+			Flavor:        a.Flavor,
+			Path:          a.Path,
+			URL:           a.URL,
+			Title:         a.Title,
+			Watch:         a.Watch,
+			SandboxCaller: a.SandboxCaller,
+		})
+		if err != nil {
+			agentIPC.close()
+			return nil, err
+		}
+		// Always name the first tab of a session "Group 1" when no explicit window label was supplied.
+		if a.WindowLabel == "" {
+			defaultWinName = ""
+		}
+		tab := item.addBlockWindow(blockID, defaultWinName, a.WindowLabel)
 		s.sessions = append(s.sessions, item)
 		return fields{"session_id": item.ID, "initial_windows": []fields{createdWindow(tab)}}, nil
 	}
@@ -223,25 +368,120 @@ func (s *Store) mutateLocked(a action) (fields, error) {
 	case "rename":
 		item.Label = label(a.Label)
 	case "destroy":
-		log.Printf("workspace %s: end session %s (%d panes)", s.hostID, item.ID, len(item.panes))
+		log.Printf("workspace %s: end session %s (%d panes, %d viewers)", s.hostID, item.ID, len(item.panes), len(item.viewers))
 		for index, current := range s.sessions {
 			if current == item {
 				s.sessions = slices.Delete(s.sessions, index, index+1)
 				break
 			}
 		}
-		for _, p := range item.panes {
-			p.close()
-		}
+		item.closeAll()
 	case "new-window":
-		p, err := s.newPane()
+		blockID, defaultWinName, err := s.startNewBlockLocked(item, a)
 		if err != nil {
 			return nil, err
 		}
 		active := item.active
-		result = createdWindow(item.addWindow(p, a.WindowLabel))
+		result = createdWindow(item.addBlockWindow(blockID, defaultWinName, a.WindowLabel))
 		if active != "" && a.Focus != nil && !*a.Focus {
 			item.active = active
+		}
+		s.sessionEvent(item.ID, "block_created", fields{"block_id": blockID})
+	case "open-viewer":
+		if a.Block != "" && item.viewers[a.Block] != nil {
+			v := item.viewers[a.Block]
+			root, err := s.ensureViewerRootLocked()
+			if err != nil {
+				return nil, err
+			}
+			if err := v.configure(viewerOptions{
+				Path:  a.Path,
+				URL:   a.URL,
+				Title: a.Title,
+				Watch: a.Watch,
+			}, a.SandboxCaller, s.viewerPolicyLocked(), root); err != nil {
+				return nil, err
+			}
+			v.mu.Lock()
+			v.label = cleanBlockLabel(v.title)
+			gen, kind, sourceKind, mimeType, title := v.generation, v.kind, v.sourceKind, v.mime, v.title
+			v.mu.Unlock()
+			s.blockEventNotify(item.ID, v.id, rexViewerCreator, "state_changed", fields{
+				"generation": gen, "kind": kind, "source_kind": sourceKind, "mime": mimeType, "title": title,
+			})
+			result = fields{"block_ids": []string{v.id}}
+			break
+		}
+		a.Flavor = rexViewerFlavor
+		if len(item.tabs) == 0 || a.WindowLabel != "" {
+			blockID, defaultWinName, err := s.startNewBlockLocked(item, a)
+			if err != nil {
+				return nil, err
+			}
+			active := item.active
+			result = createdWindow(item.addBlockWindow(blockID, defaultWinName, a.WindowLabel))
+			if active != "" && a.Focus != nil && !*a.Focus {
+				item.active = active
+			}
+			s.sessionEvent(item.ID, "block_created", fields{"block_id": blockID})
+			break
+		}
+		anchorID := a.Block
+		if anchorID == "" {
+			for _, w := range item.tabs {
+				if w.id == item.active {
+					anchorID = w.focused
+					break
+				}
+			}
+		}
+		dir := a.Direction
+		if dir == "" {
+			dir = "horizontal"
+		}
+		return s.mutateLocked(action{
+			Op:            "split",
+			Session:       a.Session,
+			Block:         anchorID,
+			Direction:     dir,
+			Side:          a.Side,
+			Ratio:         a.Ratio,
+			Focus:         a.Focus,
+			Label:         a.Label,
+			Flavor:        rexViewerFlavor,
+			Path:          a.Path,
+			URL:           a.URL,
+			Title:         a.Title,
+			Watch:         a.Watch,
+			SandboxCaller: a.SandboxCaller,
+		})
+	case "reload-viewer":
+		v := item.viewers[a.Block]
+		if v == nil {
+			return nil, missing("viewer")
+		}
+		root, err := s.ensureViewerRootLocked()
+		if err != nil {
+			return nil, err
+		}
+		v.mu.Lock()
+		if v.sourceKind == "file" {
+			v.inspectFileLocked(root)
+		}
+		v.generation++
+		gen, kind, sourceKind, mimeType, title := v.generation, v.kind, v.sourceKind, v.mime, v.title
+		v.mu.Unlock()
+		s.blockEventNotify(item.ID, v.id, rexViewerCreator, "state_changed", fields{
+			"generation": gen, "kind": kind, "source_kind": sourceKind, "mime": mimeType, "title": title,
+		})
+		result = fields{"block_id": v.id, "generation": gen}
+	case "rename-block":
+		if p := item.panes[a.Block]; p != nil {
+			p.label = cleanBlockLabel(a.Label)
+		} else if v := item.viewers[a.Block]; v != nil {
+			v.label = cleanBlockLabel(a.Label)
+		} else {
+			return nil, missing("pane")
 		}
 	case "focus-window", "close-window", "rename-window":
 		index := slices.IndexFunc(item.tabs, func(w *window) bool { return w.id == a.Window })
@@ -257,8 +497,7 @@ func (s *Store) mutateLocked(a action) (fields, error) {
 		case "close-window":
 			log.Printf("workspace %s: close window %s in session %s", s.hostID, w.id, item.ID)
 			w.root.eachBlock(func(id string) {
-				item.panes[id].close()
-				delete(item.panes, id)
+				item.closeBlock(id)
 			})
 			item.removeWindow(index)
 		}
@@ -274,9 +513,9 @@ func (s *Store) mutateLocked(a action) (fields, error) {
 			item.active = w.id
 		case "close-block":
 			log.Printf("workspace %s: close pane %s in session %s", s.hostID, a.Block, item.ID)
-			item.panes[a.Block].close()
-			delete(item.panes, a.Block)
+			item.closeBlock(a.Block)
 			item.removePane(index, a.Block)
+			s.sessionEvent(item.ID, "block_closed", fields{"block_id": a.Block})
 		case "split":
 			ratio := a.Ratio
 			if ratio == 0 {
@@ -285,22 +524,22 @@ func (s *Store) mutateLocked(a action) (fields, error) {
 			if !validDirection(a.Direction) || (a.Side != "" && a.Side != "before" && a.Side != "after") || ratio <= 0 || ratio >= 1 {
 				return nil, invalid("split direction, side or ratio")
 			}
-			p, err := s.newPane()
+			blockID, _, err := s.startNewBlockLocked(item, a)
 			if err != nil {
 				return nil, err
 			}
-			item.panes[p.id] = p
-			before, after := *leaf, &node{block: p.id}
+			before, after := *leaf, &node{block: blockID}
 			if a.Side == "before" {
 				before, after = after, before
 			}
 			split := newID("split")
 			*leaf = &node{split: split, direction: a.Direction, ratio: ratio, before: before, after: after}
 			if a.Focus == nil || *a.Focus {
-				w.focusPane(p.id)
+				w.focusPane(blockID)
 				item.active = w.id
 			}
-			result = fields{"block_ids": []string{p.id}, "anchor_id": a.Block, "split_ids": []string{split}}
+			s.sessionEvent(item.ID, "block_created", fields{"block_id": blockID})
+			result = fields{"block_ids": []string{blockID}, "anchor_id": a.Block, "split_ids": []string{split}}
 		}
 	case "resize-split":
 		if !validDirection(a.Direction) || a.Ratio <= 0 || a.Ratio >= 1 {
@@ -469,11 +708,23 @@ func (s *session) view(host string) fields {
 		var blocks []fields
 		layout := w.root.layout(rect{0, 0, 1, 1}, &blocks)
 		for _, block := range blocks {
-			p := s.panes[block["block_id"].(string)]
-			block["creator_name"], block["flavor"], block["host_id"] = rexTerminalCreator, rexShellFlavor, host
-			if p.owner != "" {
-				block["owner"] = p.owner
+			id := block["block_id"].(string)
+			if v := s.viewers[id]; v != nil {
+				block["label"] = v.label
+				block["creator_name"], block["flavor"], block["host_id"] = rexViewerCreator, rexViewerFlavor, host
+				if v.owner != "" {
+					block["owner"] = v.owner
+				}
+				continue
 			}
+			p := s.panes[id]
+			if p != nil {
+				block["label"] = p.blockLabel()
+				if p.owner != "" {
+					block["owner"] = p.owner
+				}
+			}
+			block["creator_name"], block["flavor"], block["host_id"] = rexTerminalCreator, rexShellFlavor, host
 		}
 		tab := fields{"window_id": w.id, "label": w.label, "focused_block_id": w.focused,
 			"layers": []fields{{"layer_id": w.layerID, "kind": "tiled", "bounds": rect{0, 0, 1, 1}, "layout": layout, "blocks": blocks}}}

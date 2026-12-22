@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -98,6 +99,16 @@ func RunSandbox(args []string) error {
 	if err := bind(root, root, false); err != nil {
 		return fmt.Errorf("bind workspace: %w", err)
 	}
+	if exe, err := os.Executable(); err == nil && filepath.IsAbs(exe) {
+		if err := bind(exe, "/run/rex/rexweb", true); err != nil {
+			return fmt.Errorf("bind rexweb cli: %w", err)
+		}
+	}
+	if agentSock := os.Getenv("REXWEB_STAGE_AGENT_SOCK"); agentSock != "" {
+		if err := bind(agentSock, "/run/rex/bus.sock", false); err != nil {
+			return fmt.Errorf("bind session bus: %w", err)
+		}
+	}
 	if err := os.MkdirAll(filepath.Join(stage, "proc"), 0555); err != nil {
 		return err
 	}
@@ -134,7 +145,13 @@ func RunSandbox(args []string) error {
 	if _, _, e := syscall.RawSyscall(syscall.SYS_CAPSET, uintptr(unsafe.Pointer(&header)), uintptr(unsafe.Pointer(&data)), 0); e != 0 {
 		return e
 	}
-	if err := syscall.Exec(program, args[3:], os.Environ()); err != nil {
+	cleanEnv := make([]string, 0, len(os.Environ()))
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "REXWEB_STAGE_AGENT_SOCK=") {
+			cleanEnv = append(cleanEnv, kv)
+		}
+	}
+	if err := syscall.Exec(program, args[3:], cleanEnv); err != nil {
 		return fmt.Errorf("exec shell: %w", err)
 	}
 	return nil

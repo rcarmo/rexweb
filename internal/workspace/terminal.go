@@ -23,6 +23,7 @@ const historyBytes = 512 << 10
 
 type pane struct {
 	id      string
+	label   string // Protected by Store.mu.
 	file    *os.File
 	process *os.Process
 	owner   string // Protected by Store.mu.
@@ -79,7 +80,15 @@ type paneUpdate struct {
 	size   *pty.Winsize
 }
 
-func startPane(sandbox Sandbox, shell string, engine *vt.Engine) (*pane, error) {
+func (p *pane) blockLabel() string {
+	if p.label != "" {
+		return p.label
+	}
+	return "shell"
+}
+
+func startPane(sandbox Sandbox, shell string, engine *vt.Engine, sessionID, customLabel, agentSock, rexSock string) (*pane, error) {
+	blockID := newID("block")
 	var state *vt.State
 	var err error
 	if engine != nil {
@@ -103,7 +112,7 @@ func startPane(sandbox Sandbox, shell string, engine *vt.Engine) (*pane, error) 
 		master.Close()
 		return nil, err
 	}
-	cmd := sandbox.command(slave.Name(), shell, "-i")
+	cmd := sandbox.commandWithSession(slave.Name(), sessionID, blockID, agentSock, rexSock, shell, "-i")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
@@ -145,7 +154,7 @@ func startPane(sandbox Sandbox, shell string, engine *vt.Engine) (*pane, error) 
 		return nil, err
 	}
 
-	p := &pane{id: newID("block"), file: file, process: cmd.Process, history: make([]byte, historyBytes), state: state, size: pty.Winsize{Cols: 80, Rows: 24}}
+	p := &pane{id: blockID, label: strings.TrimSpace(customLabel), file: file, process: cmd.Process, history: make([]byte, historyBytes), state: state, size: pty.Winsize{Cols: 80, Rows: 24}}
 	wait := make(chan int, 1)
 	go func() {
 		cmd.Wait()

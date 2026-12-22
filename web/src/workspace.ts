@@ -10,9 +10,11 @@ import {
   type WorkspaceTheme,
 } from "./themes";
 import { WebTerminal } from "./webterm/terminal";
+import { WebViewer } from "./viewer-pane";
 import { bindWorkspaceViewport } from "./viewport";
 import { previewSplit, type Layout, type Rect } from "./layout";
 import {
+  VIEWER_CREATOR,
   parseWorkspace,
   type Block,
   type Session,
@@ -44,7 +46,9 @@ const panes = new Map<
     element: HTMLElement;
     bell: HTMLElement;
     zoom: HTMLButtonElement;
+    kind: "terminal" | "viewer";
     terminal?: WebTerminal;
+    viewer?: WebViewer;
   }
 >();
 const baseTitle = document.title;
@@ -321,7 +325,9 @@ function terminalTheme() {
 
 function focusTerminal() {
   if (!chooser.open && !actionDialog.open && searchBar.hidden) {
-    panes.get(activeWindow?.focused_block_id ?? "")?.terminal?.focus();
+    const activePane = panes.get(activeWindow?.focused_block_id ?? "");
+    if (activePane?.viewer) activePane.viewer.focus();
+    else activePane?.terminal?.focus();
   }
 }
 
@@ -379,7 +385,11 @@ function updateWorkspaceTitle(next: View | null) {
   const session = next ? next.label || "Shell" : "";
   const focused = activeWindow?.focused_block_id;
   const pane =
-    next && focused ? next.terminal_metadata[focused]?.title || "Shell" : "";
+    next && focused
+      ? focused in next.terminal_metadata
+        ? next.terminal_metadata[focused]?.title || "Shell"
+        : next.viewer_metadata?.[focused]?.title || "Viewer"
+      : "";
   if (session === titleSession && pane === titlePane) return;
   titleSession = session;
   titlePane = pane;
@@ -503,6 +513,18 @@ function updateMetadata(next: View) {
         badge.dataset.state = metadata.state;
       if (badge.textContent !== text) badge.textContent = text;
       if (badge.title !== tip) badge.title = tip;
+    }
+  }
+  for (const [id, metadata] of Object.entries(next.viewer_metadata ?? {})) {
+    const pane = panes.get(id);
+    if (!pane?.viewer) continue;
+    pane.viewer.update(metadata);
+    const label = pane.element.querySelector<HTMLElement>(".pane-label");
+    if (label) {
+      const title = metadata.title || "Viewer";
+      const tip = metadata.url || metadata.path || title;
+      if (label.textContent !== title) label.textContent = title;
+      if (label.title !== tip) label.title = tip;
     }
   }
 }
@@ -769,11 +791,20 @@ function place(element: HTMLElement, [x, y, width, height]: Rect) {
 
 function mountPane(block: Block, rect: Rect, keep: Set<string>) {
   const id = block.block_id;
+  const isViewer = block.creator_name === VIEWER_CREATOR;
+  const wantKind: "terminal" | "viewer" = isViewer ? "viewer" : "terminal";
   keep.add(id);
   let pane = panes.get(id);
+  if (pane && pane.kind !== wantKind) {
+    pane.terminal?.dispose();
+    pane.viewer?.dispose();
+    pane.element.remove();
+    panes.delete(id);
+    pane = undefined;
+  }
   if (!pane) {
     const element = document.createElement("section");
-    element.className = "pane";
+    element.className = isViewer ? "pane -viewer" : "pane";
     element.dataset.block = id;
     const header = document.createElement("header");
     header.className = "pane-header";
@@ -791,9 +822,42 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
     const badge = document.createElement("span");
     badge.className = "pane-status";
     badge.hidden = true;
-    title.append(icon("terminal"), label, bell, badge);
+    title.append(icon(isViewer ? "viewer" : "terminal"), label, bell, badge);
     const actions = document.createElement("div");
     actions.className = "pane-actions";
+
+    let zoomModeBtn: HTMLButtonElement | undefined;
+    if (isViewer) {
+      zoomModeBtn = document.createElement("button");
+      zoomModeBtn.type = "button";
+      zoomModeBtn.className = "viewer-fit-button";
+      zoomModeBtn.hidden = true;
+      zoomModeBtn.textContent = "Fit";
+      actions.append(zoomModeBtn);
+
+      const reloadBtn = document.createElement("button");
+      reloadBtn.className = "icon-button";
+      reloadBtn.title = "Reload viewer";
+      reloadBtn.setAttribute("aria-label", "Reload viewer");
+      reloadBtn.append(icon("reload"));
+      reloadBtn.addEventListener("click", () => {
+        panes.get(id)?.viewer?.bumpLocalReload();
+        void act("reload-viewer", { block: id });
+      });
+      actions.append(reloadBtn);
+
+      const openExternalBtn = document.createElement("button");
+      openExternalBtn.className = "icon-button";
+      openExternalBtn.title = "Open in new browser tab";
+      openExternalBtn.setAttribute("aria-label", "Open in new browser tab");
+      openExternalBtn.append(icon("external"));
+      openExternalBtn.addEventListener("click", () => {
+        const href = panes.get(id)?.viewer?.resolvedHref();
+        if (href) window.open(href, "_blank", "noopener,noreferrer");
+      });
+      actions.append(openExternalBtn);
+    }
+
     const zoom = document.createElement("button");
     zoom.className = "icon-button pane-zoom";
     zoom.append(icon("zoom"));
@@ -814,20 +878,18 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
       actions.append(button);
     }
     header.append(title, actions);
-    const terminal = document.createElement("div");
-    terminal.className = "webterm-terminal";
-    const viewport = document.createElement("div");
-    viewport.className = "terminal-viewport";
-    viewport.append(terminal);
-    element.append(header, viewport);
-    workspace.append(element);
-    pane = { element, bell, zoom };
-    panes.set(id, pane);
-    element.addEventListener("click", () => acknowledgeBell(id), true);
+
     const focusPane = (event: PointerEvent | MouseEvent) => {
       if ((event.target as Element).closest("button")) return;
-      if (!(event instanceof PointerEvent) || event.pointerType !== "touch")
-        panes.get(id)?.terminal?.focus(true);
+      const entry = panes.get(id);
+      if (entry?.viewer) {
+        entry.viewer.focus();
+      } else if (
+        !(event instanceof PointerEvent) ||
+        event.pointerType !== "touch"
+      ) {
+        entry?.terminal?.focus(true);
+      }
       if (activeWindow?.focused_block_id !== id)
         void act("focus-block", { block: id });
     };
@@ -835,41 +897,71 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
     element.addEventListener("pointerdown", (event) => {
       if (!(event.target as Element).closest(".pane-header")) focusPane(event);
     });
-    const url = new URL("api/terminal", document.baseURI);
-    url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    url.search = new URLSearchParams({
-      session: sessionId,
-      block: id,
-    }).toString();
-    const mounted = pane;
-    const ownerSession = sessionId;
-    void WebTerminal.create(terminal, url.href, {
-      autofocus: false,
-      fontSize: 14,
-      renderer: rendererChoice,
-      bidi: bidiEnabled,
-      theme: terminalTheme(),
-      canUpload: () => uploadsEnabled,
-      uploadFile: (file) => uploadToPane(file, ownerSession, id),
-    })
-      .then((instance) => {
-        if (panes.get(id) === mounted) {
-          mounted.terminal = instance;
-          instance.setWorkspaceAvailable(workspaceReady);
-          const active = activeWindow?.focused_block_id === id;
-          instance.setCursorBlink(active);
-          if (active) {
-            focusTerminal();
-            runSearch();
-          }
-        } else instance.dispose();
+
+    if (isViewer) {
+      const viewport = document.createElement("div");
+      viewport.className = "viewer-viewport";
+      element.append(header, viewport);
+      workspace.append(element);
+      const viewer = new WebViewer(viewport, badge, zoomModeBtn!);
+      pane = { element, bell, zoom, kind: "viewer", viewer };
+      panes.set(id, pane);
+      const initialMeta = view?.viewer_metadata?.[id];
+      if (initialMeta) viewer.update(initialMeta);
+    } else {
+      const terminal = document.createElement("div");
+      terminal.className = "webterm-terminal";
+      const viewport = document.createElement("div");
+      viewport.className = "terminal-viewport";
+      viewport.append(terminal);
+      element.append(header, viewport);
+      workspace.append(element);
+      pane = { element, bell, zoom, kind: "terminal" };
+      panes.set(id, pane);
+      element.addEventListener("click", () => acknowledgeBell(id), true);
+      const url = new URL("api/terminal", document.baseURI);
+      url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      url.search = new URLSearchParams({
+        session: sessionId,
+        block: id,
+      }).toString();
+      const mounted = pane;
+      const ownerSession = sessionId;
+      void WebTerminal.create(terminal, url.href, {
+        autofocus: false,
+        fontSize: 14,
+        renderer: rendererChoice,
+        bidi: bidiEnabled,
+        theme: terminalTheme(),
+        canUpload: () => uploadsEnabled,
+        uploadFile: (file) => uploadToPane(file, ownerSession, id),
       })
-      .catch((error) => {
-        terminal.textContent = String(error);
-      });
+        .then((instance) => {
+          if (panes.get(id) === mounted) {
+            mounted.terminal = instance;
+            instance.setWorkspaceAvailable(workspaceReady);
+            const active = activeWindow?.focused_block_id === id;
+            instance.setCursorBlink(active);
+            if (active) {
+              focusTerminal();
+              runSearch();
+            }
+          } else instance.dispose();
+        })
+        .catch((error) => {
+          terminal.textContent = String(error);
+        });
+    }
   }
-  pane.element.querySelector(".pane-label")!.textContent =
-    block.label || "Shell";
+  if (isViewer) {
+    const meta = view?.viewer_metadata?.[id];
+    pane.element.querySelector(".pane-label")!.textContent =
+      meta?.title || block.label || "Viewer";
+    if (meta) pane.viewer?.update(meta);
+  } else {
+    pane.element.querySelector(".pane-label")!.textContent =
+      block.label || "Shell";
+  }
   const active = activeWindow?.focused_block_id === id;
   pane.element.classList.toggle("active", active);
   pane.terminal?.setCursorBlink(active);
@@ -877,6 +969,7 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
   const wasZoomHidden = pane.element.classList.contains("-zoom-hidden");
   const zoomHidden = zoomed !== undefined && zoomed !== id;
   pane.element.classList.toggle("-zoom-hidden", zoomHidden);
+  pane.viewer?.setVisible(!zoomHidden);
   if (wasZoomHidden && !zoomHidden) pane.terminal?.restorePresentation();
   const maximised = zoomed === id;
   const zoomLabel = maximised ? "Restore Pane" : "Zoom Pane";
@@ -1064,7 +1157,7 @@ function render() {
       button.className = "window-tab";
       button.dataset.window = entry.window_id;
       const label = document.createElement("span");
-      label.textContent = entry.label || "Terminal";
+      label.textContent = entry.label || "Group 1";
       button.title = label.textContent;
       button.append(icon("terminal"), label);
       button.setAttribute("aria-current", String(entry === activeWindow));
@@ -1096,6 +1189,7 @@ function render() {
   for (const [id, pane] of panes) {
     if (keep.has(id)) continue;
     pane.terminal?.dispose();
+    pane.viewer?.dispose();
     pane.element.remove();
     panes.delete(id);
   }
@@ -1156,65 +1250,107 @@ function runCommand(
     void exportFocused(op.slice(7) as "text" | "html" | "vt");
     return;
   }
+  if (op === "reload-viewer" && block) {
+    panes.get(block)?.viewer?.bumpLocalReload();
+    void act("reload-viewer", { block });
+    return;
+  }
   if (
     op === "create" ||
+    op === "open-viewer" ||
+    op === "change-viewer" ||
     op === "rename" ||
     op === "rename-window" ||
     op === "destroy" ||
     op === "close-block"
   ) {
+    const openingViewer = op === "open-viewer" || op === "change-viewer";
     const renaming = op === "rename" || op === "rename-window";
-    const naming = op === "create" || renaming;
+    const naming = op === "create" || renaming || openingViewer;
+    const isViewerPane = panes.get(block ?? "")?.kind === "viewer";
     const label =
       op === "create"
         ? "New session"
-        : op === "rename-window"
-          ? "Rename tab"
-          : op === "rename"
-            ? "Rename session"
-            : op === "destroy"
-              ? "End session?"
-              : "Close pane?";
+        : op === "open-viewer"
+          ? "Open viewer"
+          : op === "change-viewer"
+            ? "Change viewer target"
+            : op === "rename-window"
+              ? "Rename tab"
+              : op === "rename"
+                ? "Rename session"
+                : op === "destroy"
+                  ? "End session?"
+                  : "Close pane?";
     document.querySelector("#action-title")!.textContent = label;
-    document.querySelector("#action-description")!.textContent = naming
-      ? op === "create"
-        ? "Start a new terminal workspace."
-        : op === "rename-window"
-          ? "Choose a name for this tab."
-          : "Choose a name for this workspace."
-      : op === "destroy"
-        ? `This will end “${view?.label || "this session"}” and its running programs.`
-        : "This will close this terminal and its running program.";
+    document.querySelector("#action-description")!.textContent = openingViewer
+      ? "Enter a workspace path (file or directory) or an HTTP(S) URL."
+      : naming
+        ? op === "create"
+          ? "Start a new terminal workspace."
+          : op === "rename-window"
+            ? "Choose a name for this tab."
+            : "Choose a name for this workspace."
+        : op === "destroy"
+          ? `This will end “${view?.label || "this session"}” and its running programs.`
+          : isViewerPane
+            ? "This will close this viewer pane."
+            : "This will close this terminal and its running program.";
     const nameLabel = document.querySelector<HTMLElement>("#action-label")!;
     nameLabel.hidden = !naming;
-    nameLabel.textContent =
-      op === "rename-window" ? "Tab name" : "Session name";
+    nameLabel.textContent = openingViewer
+      ? "Path or URL"
+      : op === "rename-window"
+        ? "Tab name"
+        : "Session name";
     actionName.hidden = !naming;
     actionName.disabled = !naming;
+    actionName.maxLength = openingViewer ? 1024 : 128;
+    actionName.placeholder = openingViewer ? "report.html or ." : "";
+    const existingMeta = block ? view?.viewer_metadata?.[block] : undefined;
     actionName.value =
-      op === "rename"
-        ? (view?.label ?? "")
-        : op === "rename-window"
-          ? initialName || activeWindow?.label || ""
-          : initialName;
+      op === "change-viewer"
+        ? existingMeta?.url || existingMeta?.path || "."
+        : op === "open-viewer"
+          ? initialName || "."
+          : op === "rename"
+            ? (view?.label ?? "")
+            : op === "rename-window"
+              ? initialName || activeWindow?.label || ""
+              : initialName;
     const submit = document.querySelector<HTMLButtonElement>("#action-submit")!;
     submit.textContent =
       op === "create"
         ? "Create session"
-        : renaming
-          ? "Save name"
-          : op === "destroy"
-            ? "End session"
-            : "Close pane";
+        : openingViewer
+          ? op === "change-viewer"
+            ? "Load target"
+            : "Open viewer"
+          : renaming
+            ? "Save name"
+            : op === "destroy"
+              ? "End session"
+              : "Close pane";
     submit.classList.toggle("danger", !naming);
     const targetSession = sessionId;
-    pendingAction = () =>
+    pendingAction = () => {
+      if (openingViewer) {
+        const target = actionName.value.trim() || ".";
+        const isUrl = /^https?:\/\//i.test(target);
+        void act("open-viewer", {
+          session: targetSession,
+          ...(op === "change-viewer" && block ? { block } : {}),
+          ...(isUrl ? { url: target } : { path: target }),
+        });
+        return;
+      }
       void act(op, {
         session: targetSession,
         block,
         ...(op === "rename-window" ? { window } : {}),
         ...(naming ? { label: actionName.value.trim() } : {}),
       });
+    };
     actionDialog.showModal();
     if (naming) {
       actionName.focus();
@@ -1287,7 +1423,7 @@ function renderChooser() {
   let choices: Choice[];
   if (chooserMode === "sessions") {
     choices = sessionList.map((session) => ({
-      label: session.label || "Shell",
+      label: session.label || "Start",
       glyph: "terminal",
       current: session.session_id === sessionId,
       hint: session.session_id === sessionId ? "Current" : undefined,
@@ -1398,6 +1534,26 @@ function renderChooser() {
               glyph: "plus",
               run: () => runCommand("new-window"),
             },
+            {
+              label: "Open viewer…",
+              glyph: "viewer",
+              run: () => runCommand("open-viewer"),
+            },
+            ...(panes.get(activeWindow?.focused_block_id ?? "")?.kind ===
+            "viewer"
+              ? [
+                  {
+                    label: "Change viewer target…",
+                    glyph: "viewer",
+                    run: () => runCommand("change-viewer"),
+                  },
+                  {
+                    label: "Reload viewer",
+                    glyph: "reload",
+                    run: () => runCommand("reload-viewer"),
+                  },
+                ]
+              : []),
             {
               label: "Rename tab",
               glyph: "terminal",
@@ -1794,7 +1950,15 @@ const paneDrag = installPaneDrag(
           revision: view.revision,
           active: activeWindow.window_id,
           windows: view.windows,
-          titles: view.terminal_metadata,
+          titles: {
+            ...Object.fromEntries(
+              Object.entries(view.viewer_metadata ?? {}).map(([k, v]) => [
+                k,
+                { title: v.title },
+              ]),
+            ),
+            ...view.terminal_metadata,
+          },
         },
   (start) =>
     workspaceReady &&

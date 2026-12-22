@@ -13,9 +13,10 @@ import (
 
 // Sandbox holds the directory and environment shared by sandboxed shells.
 type Sandbox struct {
-	root  string
-	stage string
-	host  bool
+	root   string
+	stage  string
+	runDir string
+	host   bool
 }
 
 func (s Sandbox) Root() string { return s.root }
@@ -66,6 +67,9 @@ func PrepareEnvironment(root, socketDir string, host bool) (Sandbox, error) {
 			return Sandbox{}, err
 		}
 	}
+	if err := seedAgentSkills(filepath.Join(root, ".home")); err != nil {
+		return Sandbox{}, err
+	}
 
 	probe, err := os.CreateTemp(runDir, "sandbox-check-")
 	if err != nil {
@@ -78,7 +82,7 @@ func PrepareEnvironment(root, socketDir string, host bool) (Sandbox, error) {
 	if err := privateDirectory(stage); err != nil {
 		return Sandbox{}, err
 	}
-	sandbox := Sandbox{root: root, stage: stage, host: host}
+	sandbox := Sandbox{root: root, stage: stage, runDir: runDir, host: host}
 	if host {
 		return sandbox, nil
 	}
@@ -145,6 +149,10 @@ func privateDirectory(dir string) error {
 }
 
 func (s Sandbox) command(tty, program string, args ...string) *exec.Cmd {
+	return s.commandWithSession(tty, "", "", "", "", program, args...)
+}
+
+func (s Sandbox) commandWithSession(tty, sessionID, blockID, agentSock, rexSock, program string, args ...string) *exec.Cmd {
 	var cmd *exec.Cmd
 	if s.host {
 		cmd = exec.Command(program, args...)
@@ -153,8 +161,16 @@ func (s Sandbox) command(tty, program string, args ...string) *exec.Cmd {
 	}
 	cmd.Dir = s.root
 	home := filepath.Join(s.root, ".home")
+	pathEnv := "/usr/bin:/bin:/usr/sbin:/sbin"
+	if s.host {
+		if exe, err := os.Executable(); err == nil && filepath.IsAbs(exe) {
+			pathEnv = filepath.Dir(exe) + ":" + pathEnv
+		}
+	} else {
+		pathEnv = "/run/rex:" + pathEnv
+	}
 	cmd.Env = []string{
-		"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+		"PATH=" + pathEnv,
 		"HOME=" + home,
 		"ZDOTDIR=" + home,
 		"TMPDIR=" + filepath.Join(s.root, ".tmp"),
@@ -163,6 +179,23 @@ func (s Sandbox) command(tty, program string, args ...string) *exec.Cmd {
 		"TERM=xterm-256color",
 		"COLORTERM=truecolor",
 		"LANG=en_US.UTF-8",
+	}
+	if sessionID != "" && blockID != "" {
+		cmd.Env = append(cmd.Env,
+			"TERM_PROGRAM=rex",
+			"REX_SESSION="+sessionID,
+			"REX_BLOCK="+blockID,
+			"REXWEB_THREE_MODULE=./_vendor/three/three.module.js",
+			"REXWEB_THREE_ADDONS=./_vendor/three/addons.js",
+		)
+		if s.host && rexSock != "" {
+			cmd.Env = append(cmd.Env, "REX_SERVER=unix://"+rexSock)
+		} else if !s.host && agentSock != "" {
+			cmd.Env = append(cmd.Env,
+				"REX_SERVER=unix:///run/rex/bus.sock",
+				"REXWEB_STAGE_AGENT_SOCK="+agentSock,
+			)
+		}
 	}
 	// Default shells emit prompt boundaries without exposing the daemon socket.
 	// Startup files may override PS1; unsupported shells can install their own OSC 133 hooks.

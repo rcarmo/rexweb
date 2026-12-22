@@ -1,8 +1,13 @@
 import type { Layout } from "./layout";
 
+export const VIEWER_CREATOR = "io.github.rcarmo.rexweb.viewer";
+export const VIEWER_FLAVOR = "io.github.rcarmo.rexweb.viewer.view";
+
 export interface Block {
   block_id: string;
   label: string;
+  creator_name?: string;
+  flavor?: string;
 }
 export interface Session {
   session_id: string;
@@ -28,8 +33,23 @@ export interface TerminalMetadata {
   viewer_busy?: boolean;
   browser_viewer?: boolean;
 }
+export interface ViewerMetadata {
+  generation: number;
+  kind: string;
+  source_kind: string;
+  title: string;
+  path?: string;
+  entry_path?: string;
+  url?: string;
+  src: string;
+  mime: string;
+  size?: number;
+  status: string;
+  error?: string;
+}
 export interface View extends Session {
   terminal_metadata: Record<string, TerminalMetadata>;
+  viewer_metadata?: Record<string, ViewerMetadata>;
   revision: number;
   active_window_id: string;
   windows: WorkspaceWindow[];
@@ -89,7 +109,9 @@ function validView(view: unknown, sessions: Set<string>): boolean {
   )
     return false;
   const windows = new Set<string>();
-  const panes = new Set<string>();
+  const allBlocks = new Set<string>();
+  const terminalPanes = new Set<string>();
+  const viewerPanes = new Set<string>();
   const blocks = new Set<string>();
   for (const window of view.windows) {
     if (
@@ -109,10 +131,19 @@ function validView(view: unknown, sessions: Set<string>): boolean {
     )
       return false;
     for (const block of layer.blocks) {
-      if (!labels(block, "block_id") || panes.has(block.block_id as string))
+      if (
+        !labels(block, "block_id") ||
+        allBlocks.has(block.block_id as string) ||
+        (block.creator_name !== undefined &&
+          typeof block.creator_name !== "string") ||
+        (block.flavor !== undefined && typeof block.flavor !== "string")
+      )
         return false;
-      blocks.add(block.block_id as string);
-      panes.add(block.block_id as string);
+      const blockId = block.block_id as string;
+      blocks.add(blockId);
+      allBlocks.add(blockId);
+      if (block.creator_name === VIEWER_CREATOR) viewerPanes.add(blockId);
+      else terminalPanes.add(blockId);
     }
     if (
       !blocks.has(window.focused_block_id as string) ||
@@ -129,8 +160,9 @@ function validView(view: unknown, sessions: Set<string>): boolean {
       : view.active_window_id !== ""
   )
     return false;
-  if (Object.keys(view.terminal_metadata).length !== panes.size) return false;
-  for (const pane of panes) {
+  if (Object.keys(view.terminal_metadata).length !== terminalPanes.size)
+    return false;
+  for (const pane of terminalPanes) {
     const meta = view.terminal_metadata[pane];
     if (
       !record(meta) ||
@@ -149,6 +181,31 @@ function validView(view: unknown, sessions: Set<string>): boolean {
       (meta.status_title !== undefined && typeof meta.status_title !== "string")
     )
       return false;
+  }
+  if (viewerPanes.size > 0 || view.viewer_metadata !== undefined) {
+    if (!record(view.viewer_metadata)) return false;
+    if (Object.keys(view.viewer_metadata).length !== viewerPanes.size)
+      return false;
+    for (const vid of viewerPanes) {
+      const meta = view.viewer_metadata[vid];
+      if (
+        !record(meta) ||
+        !revision(meta.generation) ||
+        typeof meta.kind !== "string" ||
+        typeof meta.source_kind !== "string" ||
+        typeof meta.title !== "string" ||
+        typeof meta.src !== "string" ||
+        typeof meta.mime !== "string" ||
+        typeof meta.status !== "string" ||
+        (meta.path !== undefined && typeof meta.path !== "string") ||
+        (meta.entry_path !== undefined &&
+          typeof meta.entry_path !== "string") ||
+        (meta.url !== undefined && typeof meta.url !== "string") ||
+        (meta.size !== undefined && !revision(meta.size)) ||
+        (meta.error !== undefined && typeof meta.error !== "string")
+      )
+        return false;
+    }
   }
   return true;
 }

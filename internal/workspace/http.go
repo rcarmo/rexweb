@@ -82,8 +82,29 @@ func (s *Store) browserWorkspaceLocked(selected string) (browserWorkspace, []*pa
 }
 
 func (s *Store) browserViewLocked(item *session) (fields, []*pane) {
+	view, panes, _, _ := s.browserViewWithViewersLocked(item)
+	return view, panes
+}
+
+func (s *Store) browserWorkspaceWithViewersLocked(selected string) (browserWorkspace, []*pane, []*viewerBlock, *uploadRoot) {
+	item := s.find(selected)
+	if selected == "" && len(s.sessions) != 0 {
+		item = s.sessions[0]
+	}
+	selection := "selected"
 	if item == nil {
-		return nil, nil
+		selection = "empty"
+		if selected != "" {
+			selection = "missing"
+		}
+	}
+	view, panes, viewers, root := s.browserViewWithViewersLocked(item)
+	return browserWorkspace{InstanceID: s.hostID, Sessions: s.summariesLocked(), Selection: selection, View: view}, panes, viewers, root
+}
+
+func (s *Store) browserViewWithViewersLocked(item *session) (fields, []*pane, []*viewerBlock, *uploadRoot) {
+	if item == nil {
+		return nil, nil, nil, nil
 	}
 	if item.browserView == nil || item.browserRev != item.rev {
 		view := item.view(s.hostID)
@@ -96,10 +117,21 @@ func (s *Store) browserViewLocked(item *session) (fields, []*pane) {
 		for _, p := range item.panes {
 			panes = append(panes, p)
 		}
-		item.browserView, item.browserRev, item.browserPanes = view, item.rev, panes
+		var viewers []*viewerBlock
+		if len(item.viewers) > 0 {
+			viewers = make([]*viewerBlock, 0, len(item.viewers))
+			for _, v := range item.viewers {
+				viewers = append(viewers, v)
+			}
+		}
+		item.browserView, item.browserRev, item.browserPanes, item.browserViewers = view, item.rev, panes, viewers
+	}
+	var root *uploadRoot
+	if len(item.browserViewers) > 0 {
+		root, _ = s.ensureViewerRootLocked()
 	}
 	// The caller adds live metadata on its own map outside Store.mu.
-	return maps.Clone(item.browserView), item.browserPanes
+	return maps.Clone(item.browserView), item.browserPanes, item.browserViewers, root
 }
 
 // Collect terminal metadata after releasing Store.mu. VT parsing or capture in
@@ -115,6 +147,17 @@ func addBrowserMetadata(view fields, panes []*pane) {
 	view["terminal_metadata"] = metadata
 }
 
+func addBrowserViewerMetadata(view fields, viewers []*viewerBlock, root *uploadRoot) {
+	if view == nil || len(viewers) == 0 {
+		return
+	}
+	metadata := make(map[string]*browserViewerMetadata, len(viewers))
+	for _, v := range viewers {
+		metadata[v.id] = v.metadataSummary(root)
+	}
+	view["viewer_metadata"] = metadata
+}
+
 func (s *Store) list(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	s.mu.Lock()
@@ -124,21 +167,23 @@ func (s *Store) list(w http.ResponseWriter, r *http.Request) {
 		respond(w, fields{"instance_id": s.hostID, "sessions": list}, nil)
 		return
 	}
-	snapshot, panes := s.browserWorkspaceLocked(query.Get("session"))
+	snapshot, panes, viewers, root := s.browserWorkspaceWithViewersLocked(query.Get("session"))
 	s.mu.Unlock()
 	addBrowserMetadata(snapshot.View, panes)
+	addBrowserViewerMetadata(snapshot.View, viewers, root)
 	respond(w, snapshot, nil)
 }
 
 func (s *Store) view(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	result, panes := s.browserViewLocked(s.find(r.URL.Query().Get("session")))
+	result, panes, viewers, root := s.browserViewWithViewersLocked(s.find(r.URL.Query().Get("session")))
 	s.mu.Unlock()
 	if result == nil {
 		respond(w, nil, missing("session"))
 		return
 	}
 	addBrowserMetadata(result, panes)
+	addBrowserViewerMetadata(result, viewers, root)
 	respond(w, result, nil)
 }
 
@@ -169,9 +214,10 @@ func (s *Store) action(w http.ResponseWriter, r *http.Request) {
 	if id, ok := result["session_id"].(string); ok {
 		selected = id
 	}
-	snapshot, panes := s.browserWorkspaceLocked(selected)
+	snapshot, panes, viewers, root := s.browserWorkspaceWithViewersLocked(selected)
 	s.mu.Unlock()
 	addBrowserMetadata(snapshot.View, panes)
+	addBrowserViewerMetadata(snapshot.View, viewers, root)
 	result["workspace"] = snapshot
 	respond(w, result, nil)
 }

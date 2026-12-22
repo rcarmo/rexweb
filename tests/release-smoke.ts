@@ -37,6 +37,7 @@ try {
     "docs/three-pane-workspace.png",
     "THIRD_PARTY_NOTICES.md",
     "licenses/ghostty-web-MIT.txt",
+    "licenses/three-MIT.txt",
     "deploy/rexweb.service",
   ])
     assert(await Bun.file(join(bundle, path)).exists(), "missing " + path);

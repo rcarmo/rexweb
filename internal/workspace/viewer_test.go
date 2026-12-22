@@ -1,0 +1,318 @@
+package workspace
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+func TestViewerBlockConfinementRangeAndRevocation(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("outside-secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "site", "assets"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "site", "index.html"), []byte("<!doctype html><img src=\"assets/dot.svg\">"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "site", "assets", "dot.svg"), []byte("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"/>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	videoBytes := []byte("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	if err := os.WriteFile(filepath.Join(root, "clip.mp4"), videoBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "doc.pdf"), []byte("%PDF-1.4\n%%EOF\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "part.stl"), []byte("solid p\nendsolid p\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "escape-link.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	s := New("/bin/sh", Sandbox{root: root, host: true})
+	defer s.Close()
+	s.SetWebAssets(fstest.MapFS{
+		"static/vendor/three/three.module.js": {Data: []byte("export const REVISION = '188';")},
+		"static/vendor/three/addons.js":       {Data: []byte("export class STLLoader {}")},
+	})
+
+	created, err := s.mutate(action{Op: "create", Label: "viewer-test", Flavor: rexViewerFlavor, Path: "site"})
+	if err != nil {
+		t.Fatalf("create viewer session: %v", err)
+	}
+	sessionID := created["session_id"].(string)
+
+	// Path traversal and outside paths fail closed.
+	for _, bad := range []string{"../secret.txt", "/etc/passwd", outside} {
+		if _, err := s.mutate(action{Op: "open-viewer", Session: sessionID, Path: bad}); err == nil {
+			t.Fatalf("accepted escaped path %q", bad)
+		}
+	}
+
+	s.mu.Lock()
+	snap, panes, viewers, vroot := s.browserWorkspaceWithViewersLocked(sessionID)
+	s.mu.Unlock()
+	addBrowserMetadata(snap.View, panes)
+	addBrowserViewerMetadata(snap.View, viewers, vroot)
+
+	if len(viewers) != 1 {
+		t.Fatalf("expected 1 viewer, got %d", len(viewers))
+	}
+	v := viewers[0]
+	metaMap := snap.View["viewer_metadata"].(map[string]*browserViewerMetadata)
+	meta := metaMap[v.id]
+	if meta.Kind != "html" || meta.EntryPath != "site/index.html" || meta.Status != "ready" {
+		t.Fatalf("unexpected directory index.html resolution: %+v", meta)
+	}
+
+	// Serve HTML and relative SVG subresource via capability token without cookies.
+	req := httptest.NewRequest(http.MethodGet, "/"+meta.Src, nil)
+	rec := httptest.NewRecorder()
+	s.ServeViewerContent(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("HTML fetch failed: %d %v", rec.Code, rec.Header())
+	}
+	if rec.Header().Get("X-Frame-Options") != "" || !strings.Contains(rec.Header().Get("Content-Security-Policy"), "frame-ancestors 'self'") {
+		t.Fatalf("unexpected framing headers: XFO=%q CSP=%q", rec.Header().Get("X-Frame-Options"), rec.Header().Get("Content-Security-Policy"))
+	}
+
+	svgReq := httptest.NewRequest(http.MethodGet, "/viewer/"+v.token+"/site/assets/dot.svg", nil)
+	svgRec := httptest.NewRecorder()
+	s.ServeViewerContent(svgRec, svgReq)
+	if svgRec.Code != http.StatusOK || svgRec.Header().Get("Content-Type") != "image/svg+xml" {
+		t.Fatalf("SVG subresource fetch failed: %d %q", svgRec.Code, svgRec.Header().Get("Content-Type"))
+	}
+
+	// HTTP Range 206 Partial Content for video streaming.
+	rangeReq := httptest.NewRequest(http.MethodGet, "/viewer/"+v.token+"/clip.mp4", nil)
+	rangeReq.Header.Set("Range", "bytes=10-19")
+	rangeRec := httptest.NewRecorder()
+	s.ServeViewerContent(rangeRec, rangeReq)
+	if rangeRec.Code != http.StatusPartialContent || rangeRec.Body.String() != "abcdefghij" {
+		t.Fatalf("Range request failed: status=%d body=%q", rangeRec.Code, rangeRec.Body.String())
+	}
+	if !strings.HasPrefix(rangeRec.Header().Get("Content-Range"), "bytes 10-19/") {
+		t.Fatalf("missing Content-Range: %q", rangeRec.Header().Get("Content-Range"))
+	}
+
+	// PDF framing headers allow native PDF viewer inside same-origin workspace.
+	pdfReq := httptest.NewRequest(http.MethodGet, "/viewer/"+v.token+"/doc.pdf", nil)
+	pdfRec := httptest.NewRecorder()
+	s.ServeViewerContent(pdfRec, pdfReq)
+	if pdfRec.Code != http.StatusOK || pdfRec.Header().Get("Content-Type") != "application/pdf" || pdfRec.Header().Get("Content-Disposition") != "inline" {
+		t.Fatalf("PDF fetch failed: status=%d headers=%v", pdfRec.Code, pdfRec.Header())
+	}
+
+	// STL MIME and vendored Three.js resolution at both root and nested directory depths.
+	stlReq := httptest.NewRequest(http.MethodGet, "/viewer/"+v.token+"/part.stl", nil)
+	stlRec := httptest.NewRecorder()
+	s.ServeViewerContent(stlRec, stlReq)
+	if stlRec.Code != http.StatusOK || stlRec.Header().Get("Content-Type") != "model/stl" {
+		t.Fatalf("STL fetch failed: status=%d type=%q", stlRec.Code, stlRec.Header().Get("Content-Type"))
+	}
+	for _, vendorPath := range []string{
+		"/viewer/" + v.token + "/_vendor/three/three.module.js",
+		"/viewer/" + v.token + "/cad/nested/_vendor/three/addons.js",
+	} {
+		vReq := httptest.NewRequest(http.MethodGet, vendorPath, nil)
+		vRec := httptest.NewRecorder()
+		s.ServeViewerContent(vRec, vReq)
+		if vRec.Code != http.StatusOK || !strings.Contains(vRec.Header().Get("Content-Type"), "text/javascript") {
+			t.Fatalf("vendored Three.js %q failed: status=%d type=%q", vendorPath, vRec.Code, vRec.Header().Get("Content-Type"))
+		}
+	}
+
+	// Symlink escape and '..' segments fail closed.
+	for _, esc := range []string{
+		"/viewer/" + v.token + "/escape-link.txt",
+		"/viewer/" + v.token + "/site/../../secret.txt",
+	} {
+		escReq := httptest.NewRequest(http.MethodGet, esc, nil)
+		escRec := httptest.NewRecorder()
+		s.ServeViewerContent(escRec, escReq)
+		if escRec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for %q, got %d", esc, escRec.Code)
+		}
+	}
+
+	// Closing the viewer revokes its capability token immediately.
+	if _, err := s.mutate(action{Op: "close-block", Session: sessionID, Block: v.id}); err != nil {
+		t.Fatalf("close viewer block: %v", err)
+	}
+	revokedRec := httptest.NewRecorder()
+	s.ServeViewerContent(revokedRec, httptest.NewRequest(http.MethodGet, "/"+meta.Src, nil))
+	if revokedRec.Code != http.StatusNotFound {
+		t.Fatalf("revoked token returned %d, want 404", revokedRec.Code)
+	}
+}
+
+func TestViewerPolicyMatrix(t *testing.T) {
+	root := t.TempDir()
+	cases := []struct {
+		policy        ViewerPolicy
+		sandboxCaller bool
+		targetURL     string
+		allowed       bool
+	}{
+		{ViewerPolicyWorkspace, false, "https://example.com/doc", false},
+		{ViewerPolicyWorkspace, false, "http://127.0.0.1:3000/", false},
+		{ViewerPolicyTrustedURL, false, "https://example.com/doc", true},
+		{ViewerPolicyTrustedURL, true, "https://example.com/doc", false},
+		{ViewerPolicyTrustedURL, true, "http://127.0.0.1:3000/", false},
+		{ViewerPolicyLoopbackURL, true, "http://127.0.0.1:3000/app", true},
+		{ViewerPolicyLoopbackURL, true, "http://localhost:5173/", true},
+		{ViewerPolicyLoopbackURL, true, "https://example.com/doc", false},
+		{ViewerPolicyAnyURL, true, "https://example.com/doc", true},
+		{ViewerPolicyAnyURL, false, "javascript:alert(1)", false},
+		{ViewerPolicyAnyURL, false, "https://user:secret@example.com/", false},
+	}
+
+	for _, tc := range cases {
+		s := New("/bin/sh", Sandbox{root: root, host: true})
+		if err := s.SetViewerPolicy(tc.policy); err != nil {
+			s.Close()
+			t.Fatal(err)
+		}
+		_, err := s.mutate(action{
+			Op:            "create",
+			Flavor:        rexViewerFlavor,
+			URL:           tc.targetURL,
+			SandboxCaller: tc.sandboxCaller,
+		})
+		s.Close()
+		if (err == nil) != tc.allowed {
+			t.Errorf("policy=%s sandbox=%v url=%q: err=%v, want allowed=%v", tc.policy, tc.sandboxCaller, tc.targetURL, err, tc.allowed)
+		}
+	}
+}
+
+func TestScopedSandboxRexServerIsolation(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.html"), []byte("<h1>A</h1>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := New("/bin/sh", Sandbox{root: root, host: true})
+	defer s.Close()
+
+	resA, err := s.mutate(action{Op: "create", Label: "session-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionA := resA["session_id"].(string)
+	blockA := resA["initial_windows"].([]fields)[0]["block_ids"].([]string)[0]
+
+	resB, err := s.mutate(action{Op: "create", Label: "session-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionB := resB["session_id"].(string)
+
+	srv := &rexServer{store: s, instance: "test", scopedSession: sessionA}
+	client := &rexClient{id: "client:1", done: make(chan struct{}), attached: map[string]bool{sessionA: true}}
+	defer close(client.done)
+
+	call := func(method string, payload any) (fields, error) {
+		raw, _ := json.Marshal(payload)
+		return srv.call(client, method, raw)
+	}
+
+	// Only session A is visible.
+	listed, err := call("session.list", map[string]any{})
+	if err != nil || len(listed["sessions"].([]fields)) != 1 || listed["sessions"].([]fields)[0]["session_id"] != sessionA {
+		t.Fatalf("scoped session.list leaked other sessions: %v (%v)", listed, err)
+	}
+
+	// Cross-session access, session creation/destruction, and terminal writes are refused.
+	for _, denied := range []struct {
+		method  string
+		payload map[string]any
+	}{
+		{"session.view", map[string]any{"session_id": sessionB}},
+		{"session.create", map[string]any{"label": "escape"}},
+		{"session.destroy", map[string]any{"session_id": sessionA}},
+		{"com.superlogical.terminal.write", map[string]any{"session_id": sessionA, "block_id": blockA, "args": map[string]any{"data": "id\n"}}},
+		{"block.close", map[string]any{"session_id": sessionA, "block_id": blockA}},
+		{"session.new_split", map[string]any{
+			"session_id": sessionA,
+			"anchor_id":  blockA,
+			"direction":  "horizontal",
+			"side":       "after",
+			"layout":     map[string]any{"block": map[string]any{"flavor": rexShellFlavor}},
+		}},
+	} {
+		if _, err := call(denied.method, denied.payload); err == nil {
+			t.Fatalf("scoped server allowed %s", denied.method)
+		}
+	}
+
+	// Splitting, updating, inspecting, and closing a viewer block in session A succeeds.
+	splitRes, err := call("session.new_split", map[string]any{
+		"session_id": sessionA,
+		"anchor_id":  blockA,
+		"direction":  "horizontal",
+		"side":       "after",
+		"layout": map[string]any{
+			"block": map[string]any{
+				"flavor":  rexViewerFlavor,
+				"options": map[string]any{"path": "a.html"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("scoped viewer split failed: %v", err)
+	}
+	viewerID := splitRes["block_ids"].([]string)[0]
+
+	stateRes, err := call(rexViewerCreator+".state", map[string]any{
+		"session_id": sessionA,
+		"block_id":   viewerID,
+	})
+	if err != nil || stateRes["kind"] != "html" {
+		t.Fatalf("scoped viewer state failed: %v (%v)", stateRes, err)
+	}
+
+	if _, err := call("block.close", map[string]any{"session_id": sessionA, "block_id": viewerID}); err != nil {
+		t.Fatalf("scoped viewer close failed: %v", err)
+	}
+}
+
+func TestDefaultStartSessionAndGroupTabs(t *testing.T) {
+	s := New("/bin/sh", Sandbox{root: t.TempDir(), host: true})
+	defer s.Close()
+	if err := s.EnsureDefault(); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	snap, _, _, _ := s.browserWorkspaceWithViewersLocked("")
+	sessionID := s.sessions[0].ID
+	s.mu.Unlock()
+	if snap.View["label"] != "Start" {
+		t.Fatalf("default session label = %q, want Start", snap.View["label"])
+	}
+	var windows []struct {
+		Label string `json:"label"`
+	}
+	if err := json.Unmarshal(snap.View["windows"].(json.RawMessage), &windows); err != nil || len(windows) != 1 || windows[0].Label != "Group 1" {
+		t.Fatalf("initial windows = %+v (err=%v), want Group 1", windows, err)
+	}
+	if _, err := s.mutate(action{Op: "new-window", Session: sessionID}); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	snap2, _, _, _ := s.browserWorkspaceWithViewersLocked(sessionID)
+	s.mu.Unlock()
+	if err := json.Unmarshal(snap2.View["windows"].(json.RawMessage), &windows); err != nil || len(windows) != 2 || windows[1].Label != "Group 2" {
+		t.Fatalf("second tab = %+v (err=%v), want Group 2", windows, err)
+	}
+}

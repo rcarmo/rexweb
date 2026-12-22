@@ -60,6 +60,9 @@ func (s *rexServer) resolveTargets(payload json.RawMessage) (fields, error) {
 	}
 	sessions := []fields{}
 	for _, item := range s.store.sessions {
+		if s.scopedSession != "" && item.ID != s.scopedSession {
+			continue
+		}
 		sessions = append(sessions, fields{"kind": "session", "session_id": item.ID, "label": item.Label})
 	}
 	selected := a.Scope.Session
@@ -71,9 +74,12 @@ func (s *rexServer) resolveTargets(payload json.RawMessage) (fields, error) {
 		selected = found[0]["session_id"].(string)
 	} else {
 		selected = a.Context.Session
+		if s.scopedSession != "" && (selected == "" || selected != s.scopedSession) {
+			selected = s.scopedSession
+		}
 	}
-	if selected == "" && len(s.store.sessions) > 0 {
-		selected = s.store.sessions[0].ID
+	if selected == "" && len(sessions) > 0 {
+		selected = sessions[0]["session_id"].(string)
 	}
 	candidates := []fields{}
 	if slices.Contains(a.Kinds, "session") {
@@ -104,7 +110,7 @@ func (s *rexServer) resolveTargets(payload json.RawMessage) (fields, error) {
 					continue
 				}
 				w.root.eachBlock(func(id string) {
-					candidates = append(candidates, fields{"kind": "block", "session_id": item.ID, "window_id": w.id, "block_id": id, "label": "shell"})
+					candidates = append(candidates, fields{"kind": "block", "session_id": item.ID, "window_id": w.id, "block_id": id, "label": item.blockLabel(id)})
 				})
 			}
 		}
@@ -163,23 +169,42 @@ func (s *rexServer) describeBlocks(a rexArgs, single bool) (fields, error) {
 		return nil, missing("session")
 	}
 	blocks := []fields{}
+	var matchedAPI fields
 	for _, w := range item.tabs {
 		w.root.eachBlock(func(id string) {
 			if single && a.Block != id {
 				return
 			}
-			block := fields{"block_id": id, "label": "shell", "creator_name": rexTerminalCreator, "flavor": rexShellFlavor, "host_id": s.store.hostID, "placement": "placed", "window_id": w.id}
-			if owner := item.panes[id].owner; owner != "" {
+			creator, flavor := rexTerminalCreator, rexShellFlavor
+			owner := ""
+			blockAPI := terminalAPI()
+			if v := item.viewers[id]; v != nil {
+				creator, flavor = rexViewerCreator, rexViewerFlavor
+				owner = v.owner
+				blockAPI = viewerAPI()
+			} else if p := item.panes[id]; p != nil {
+				owner = p.owner
+			}
+			block := fields{
+				"block_id": id, "label": item.blockLabel(id),
+				"creator_name": creator, "flavor": flavor,
+				"host_id": s.store.hostID, "placement": "placed", "window_id": w.id,
+			}
+			if owner != "" {
 				block["owner"] = owner
 			}
 			blocks = append(blocks, block)
+			matchedAPI = blockAPI
 		})
 	}
+	slices.SortFunc(blocks, func(x, y fields) int {
+		return strings.Compare(x["block_id"].(string), y["block_id"].(string))
+	})
 	if single {
 		if len(blocks) == 0 {
 			return nil, missing("pane")
 		}
-		return fields{"block": blocks[0], "api": terminalAPI()}, nil
+		return fields{"block": blocks[0], "api": matchedAPI}, nil
 	}
 	return fields{"blocks": blocks}, nil
 }
