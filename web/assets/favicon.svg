@@ -1,13 +1,135 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="surface" x2="1" y2="1">
-      <stop stop-color="#32284f"/>
-      <stop offset="1" stop-color="#1b172b"/>
+
+    <filter id="frameShadow" x="-18%" y="-14%" width="136%" height="142%">
+      <feDropShadow dx="0" dy="12" stdDeviation="10" flood-color="#06040f" flood-opacity="0.58" />
+      <feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#06040f" flood-opacity="0.38" />
+    </filter>
+    <filter id="promptGlow" x="-28%" y="-28%" width="156%" height="156%">
+      <feDropShadow dx="0" dy="2" stdDeviation="5" flood-color="#a78bfa" flood-opacity="0.46" />
+    </filter>
+
+    <!-- Royal Plum / Deep Iris Squircle Surface -->
+    <linearGradient id="bgGrad" x1="0.16" y1="0.04" x2="0.84" y2="0.96">
+      <stop offset="0%" stop-color="#41316b" />
+      <stop offset="48%" stop-color="#241b3f" />
+      <stop offset="100%" stop-color="#110d20" />
+    </linearGradient>
+
+    <radialGradient id="bgCrown" cx="0.30" cy="0.14" r="0.70">
+      <stop offset="0%" stop-color="#a78bfa" stop-opacity="0.26" />
+      <stop offset="48%" stop-color="#7c3aed" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#110d20" stop-opacity="0" />
+    </radialGradient>
+
+    <linearGradient id="bgRim" x1="0.15" y1="0.02" x2="0.85" y2="0.98">
+      <stop offset="0%" stop-color="#ddd6fe" stop-opacity="0.74" />
+      <stop offset="34%" stop-color="#8b5cf6" stop-opacity="0.30" />
+      <stop offset="72%" stop-color="#2e2352" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#6d5cae" stop-opacity="0.56" />
+    </linearGradient>
+
+    <!-- Sculpted Satin-Lilac Workspace Bezel -->
+    <linearGradient id="shellBody" x1="0.20" y1="0.02" x2="0.80" y2="0.98">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="30%" stop-color="#f5f2ff" />
+      <stop offset="74%" stop-color="#dcd4f5" />
+      <stop offset="100%" stop-color="#b6a7e0" />
+    </linearGradient>
+
+    <radialGradient id="shellHighlight" cx="0.26" cy="0.12" r="0.70">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95" />
+      <stop offset="55%" stop-color="#ffffff" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </radialGradient>
+
+    <linearGradient id="shellEdge" x1="0.18" y1="0" x2="0.82" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.98" />
+      <stop offset="48%" stop-color="#ffffff" stop-opacity="0.40" />
+      <stop offset="84%" stop-color="#6d5cae" stop-opacity="0.42" />
+      <stop offset="100%" stop-color="#453673" stop-opacity="0.78" />
+    </linearGradient>
+
+    <!-- Recessed Dark Obsidian Terminal Wells -->
+    <linearGradient id="wellDark" x1="0.18" y1="0.06" x2="0.84" y2="0.94">
+      <stop offset="0%" stop-color="#261d42" />
+      <stop offset="54%" stop-color="#151028" />
+      <stop offset="100%" stop-color="#0b0817" />
+    </linearGradient>
+
+    <radialGradient id="wellGlow" cx="0.42" cy="0.48" r="0.62">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#0b0817" stop-opacity="0" />
+    </radialGradient>
+
+    <linearGradient id="wellRim" x1="0.20" y1="0" x2="0.80" y2="1">
+      <stop offset="0%" stop-color="#090614" stop-opacity="0.82" />
+      <stop offset="52%" stop-color="#4c3d7a" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.74" />
+    </linearGradient>
+
+    <!-- Iris Session Pill, Cyan Output & Prompt Accents -->
+    <linearGradient id="irisPill" x1="0.10" y1="0" x2="0.90" y2="1">
+      <stop offset="0%" stop-color="#9f7aea" />
+      <stop offset="45%" stop-color="#7c3aed" />
+      <stop offset="100%" stop-color="#5b21b6" />
+    </linearGradient>
+
+    <linearGradient id="cyanBar" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#a5f3fc" />
+      <stop offset="100%" stop-color="#22d3ee" />
+    </linearGradient>
+
+    <linearGradient id="chevronGrad" x1="0.12" y1="0.06" x2="0.88" y2="0.94">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="52%" stop-color="#e4dcff" />
+      <stop offset="100%" stop-color="#b794f4" />
+    </linearGradient>
+
+    <linearGradient id="cursorBlock" x1="0.15" y1="0.05" x2="0.85" y2="0.95">
+      <stop offset="0%" stop-color="#c4b5fd" />
+      <stop offset="55%" stop-color="#9f7aea" />
+      <stop offset="100%" stop-color="#7c3aed" />
     </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="108" fill="url(#surface)"/>
-  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="50">
-    <path d="m141 174 82 82-82 82" stroke="#c5b5ff"/>
-    <path d="M283 338h88" stroke="#f2ecff"/>
+
+  <rect width="512" height="512" rx="112" fill="url(#bgGrad)" />
+  <rect width="512" height="512" rx="112" fill="url(#bgCrown)" />
+  <rect x="1.75" y="1.75" width="508.5" height="508.5" rx="110.25" fill="none" stroke="url(#bgRim)" stroke-width="3.5" />
+
+  <!-- Sculpted 3-Pane Tiled Rex Workspace -->
+  <g transform="translate(256 256) scale(1.18) translate(-256 -256)" filter="url(#frameShadow)">
+    <!-- Outer Satin Bezel (296x272) -->
+    <rect x="108" y="120" width="296" height="272" rx="46" fill="url(#shellBody)" />
+    <rect x="108" y="120" width="296" height="272" rx="46" fill="url(#shellHighlight)" />
+    <rect x="109.75" y="121.75" width="292.5" height="268.5" rx="44.25" fill="none" stroke="url(#shellEdge)" stroke-width="3.5" />
+
+    <!-- Top Workspace Bar: Iris Session Pill + Tab Pill + Split Dot -->
+    <rect x="134" y="143" width="74" height="18" rx="9" fill="url(#irisPill)" />
+    <rect x="218" y="145" width="56" height="14" rx="7" fill="#6857a6" fill-opacity="0.34" />
+    <circle cx="370" cy="152" r="5.5" fill="#6857a6" fill-opacity="0.42" />
+
+    <!-- 1. Left Focused Primary Terminal Pane (154x194) -->
+    <rect x="127" y="175" width="156" height="196" rx="25" fill="none" stroke="url(#wellRim)" stroke-width="2.5" />
+    <rect x="128" y="176" width="154" height="194" rx="24" fill="url(#wellDark)" />
+    <rect x="128" y="176" width="154" height="194" rx="24" fill="url(#wellGlow)" />
+
+    <!-- Luminous >_ Prompt -->
+    <g filter="url(#promptGlow)">
+      <path d="M156 238 L194 273 L156 308" fill="none" stroke="url(#chevronGrad)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" />
+      <rect x="205" y="297" width="49" height="22" rx="11" fill="#ffffff" />
+    </g>
+
+    <!-- 2. Top-Right Tiled Split Pane (88x90) -->
+    <rect x="295" y="175" width="90" height="92" rx="21" fill="none" stroke="url(#wellRim)" stroke-width="2.5" />
+    <rect x="296" y="176" width="88" height="90" rx="20" fill="url(#wellDark)" />
+    <rect x="314" y="200" width="50" height="13" rx="6.5" fill="url(#cyanBar)" />
+    <rect x="314" y="224" width="34" height="11" rx="5.5" fill="#c4b5fd" fill-opacity="0.52" />
+
+    <!-- 3. Bottom-Right Tiled Split Pane (88x90) -->
+    <rect x="295" y="279" width="90" height="92" rx="21" fill="none" stroke="url(#wellRim)" stroke-width="2.5" />
+    <rect x="296" y="280" width="88" height="90" rx="20" fill="url(#wellDark)" />
+    <rect x="314" y="300" width="44" height="11" rx="5.5" fill="#c4b5fd" fill-opacity="0.48" />
+    <rect x="314" y="321" width="21" height="30" rx="5.5" fill="url(#cursorBlock)" stroke="#ede9fe" stroke-opacity="0.72" stroke-width="1.2" />
   </g>
 </svg>
