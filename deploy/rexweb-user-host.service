@@ -4,9 +4,12 @@ After=network.target
 
 [Service]
 Type=simple
-# Host mode: shells run as you, with your real HOME, dotfiles, tools and network.
-# systemd expands %h to your home directory and %t to $XDG_RUNTIME_DIR; it does not expand $HOME.
-ExecStart=%h/.local/bin/rexweb -mode web -isolation host -session-socket %t/rexweb/session.sock -workspace %h
+# Host mode: shells run as you, in your home, with your tools and network.
+# rexweb gives panes a small fixed environment; deploy/rexweb-shell (installed as
+# ~/.local/bin/rexweb-shell) restores your login shell, its startup files and
+# PI_IMAGE_PROTOCOL=kitty. Environment= lines here do not reach the panes.
+# systemd expands %h to your home and %t to $XDG_RUNTIME_DIR; it does not expand $HOME.
+ExecStart=%h/.local/bin/rexweb -mode web -isolation host -shell %h/.local/bin/rexweb-shell -session-socket %t/rexweb/session.sock -workspace %h
 RuntimeDirectory=rexweb
 RuntimeDirectoryMode=0700
 UMask=0077

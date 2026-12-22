@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.2 — 2026-12-22
+
+- Add `deploy/rexweb-shell`, a login-shell wrapper for host mode. It starts the account's login shell, so its startup files set `PATH`, and exports `PI_IMAGE_PROTOCOL=kitty`. `deploy/rexweb-user-host.service` now uses it through `-shell`, and explains that `Environment=` lines do not reach panes.
+
 ## 0.6.1 — 2026-12-22
 
 - Allow `-isolation host` to use a workspace inside the account home, or the home itself. With `-workspace "$HOME"` (`%h` in a systemd unit), shells receive the real `HOME` and system `TMPDIR`, rexweb creates no `.home` or `.tmp` and leaves the home's permissions unchanged. Sandbox mode still refuses workspaces that overlap the home, and now suggests `-isolation host`. Add `deploy/rexweb-user-host.service` as an example user unit for this setup.

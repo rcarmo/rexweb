@@ -329,10 +329,22 @@ For a personal server, install the binary at `~/.local/bin/rexweb` and
 `deploy/rexweb-user.service` as `~/.config/systemd/user/rexweb.service`. Run
 `systemctl --user enable --now rexweb`. Its workspace is `/var/tmp/rexweb-UID-work`.
 To give its shells your own home, dotfiles, tools and network instead, install
-`deploy/rexweb-user-host.service` as `~/.config/systemd/user/rexweb.service`.
-It runs `-isolation host -workspace %h`; systemd expands `%h` to your home but
-does not expand `$HOME`. It listens for the browser only; add `-mode both` if you
-also need native Rex over TCP.
+`deploy/rexweb-user-host.service` as `~/.config/systemd/user/rexweb.service`
+and `deploy/rexweb-shell` as `~/.local/bin/rexweb-shell`:
+
+```sh
+install -m 755 deploy/rexweb-shell ~/.local/bin/rexweb-shell
+install -m 644 deploy/rexweb-user-host.service ~/.config/systemd/user/rexweb.service
+systemctl --user daemon-reload && systemctl --user restart rexweb
+```
+
+The unit runs `-isolation host -workspace %h -shell %h/.local/bin/rexweb-shell`.
+rexweb starts panes with a small fixed environment, so `Environment=` lines in
+the unit do not reach them. The wrapper starts your login shell (so `~/.profile`
+and similar files set `PATH`) and exports `PI_IMAGE_PROTOCOL=kitty` for Pi.
+Pi still hides images inside tmux or screen. systemd expands `%h` to your home but
+does not expand `$HOME`. The unit listens for the browser only; add `-mode both`
+if you also need native Rex over TCP.
 Use `loginctl enable-linger` to keep it running after logout.
 
 ## Verify and package

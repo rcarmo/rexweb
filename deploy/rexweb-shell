@@ -1,0 +1,28 @@
+#!/bin/sh
+# Login-shell wrapper for rexweb host mode (see deploy/rexweb-user-host.service).
+#
+# rexweb starts every pane with a small fixed environment and runs `-shell` with
+# `-i`. Pointing `-shell` at this wrapper gives panes the account's login shell
+# and startup files (PATH, aliases, agent settings), plus image hints for agents.
+#
+# Install: cp deploy/rexweb-shell ~/.local/bin/ && chmod 755 ~/.local/bin/rexweb-shell
+# Override the shell with REXWEB_LOGIN_SHELL=/path/to/shell in this file if needed.
+
+shell=${REXWEB_LOGIN_SHELL:-}
+if [ -z "$shell" ] && command -v getent >/dev/null 2>&1; then
+  shell=$(getent passwd "$(id -u)" | cut -d: -f7)
+fi
+case $shell in
+  /*) [ -x "$shell" ] || shell=/bin/sh ;;
+  *) shell=/bin/sh ;;
+esac
+export SHELL="$shell"
+
+# Pi 1.x already detects TERM_PROGRAM=rex. This also covers older Pi releases
+# and anything that only reads PI_IMAGE_PROTOCOL. Pi still disables images
+# inside tmux or screen, which cannot forward them.
+export PI_IMAGE_PROTOCOL="${PI_IMAGE_PROTOCOL:-kitty}"
+
+# Start a login shell so ~/.profile, ~/.bash_profile or ~/.zprofile run; keep
+# rexweb's arguments (normally -i) so it stays interactive.
+exec "$shell" -l "$@"
