@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.3 — 2026-12-22
+
+- Preserve inline Kitty images across tab switches, reloads and **Take over here** browser handoffs, including multi-megabyte renders in Pi and other alternate-screen TUIs that upload an image once and redraw by image ID after the upload has aged out of the 512 KiB PTY history ring. The server VT engine decodes PNG uploads up to 16 MiB (`8192×8192`, 16M pixels), retains up to 96 MiB of Kitty image data (96 MiB on desktop browsers, 32 MiB on mobile), sets default cell pixel geometry before a browser attaches, strips split APC tails and orphaned `m=1`/`m=0` continuations from truncated history, and replays active placements plus cached offscreen image IDs in `["kitty", …]` reset frames backed by a 48 MiB compressed wire cache.
+- Pace live PTY reads when an attached browser falls 448 KiB behind and stage browser terminal writes through a UTF-8-safe FIFO (4 MiB in flight, 128 MiB staged), keeping multi-megabyte image bursts within the 512 KiB history ring and `ghostty-web`'s 8 MiB parser queue in Firefox, WebKit and Chromium.
+
 ## 0.6.2 — 2026-12-22
 
 - Add `deploy/rexweb-shell`, a login-shell wrapper for host mode. It starts the account's login shell, so its startup files set `PATH`, and exports `PI_IMAGE_PROTOCOL=kitty`. `deploy/rexweb-user-host.service` now uses it through `-shell`, and explains that `Environment=` lines do not reach panes.
