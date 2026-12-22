@@ -235,6 +235,9 @@ export class WebViewer {
       } catch {
         sameOrigin = true;
       }
+      if (!sameOrigin) {
+        frame.allow = "local-network-access";
+      }
       frame.setAttribute(
         "sandbox",
         sameOrigin

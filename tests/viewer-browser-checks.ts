@@ -243,6 +243,13 @@ export async function checkViewerPanes(engine: BrowserType = chromium) {
     await viewerPage.keyboard.press("Enter");
 
     await viewerPage.locator(".pane.-viewer iframe.viewer-frame").waitFor();
+    assert.equal(
+      await viewerPage
+        .locator(".pane.-viewer iframe.viewer-frame")
+        .getAttribute("allow"),
+      null,
+      "workspace HTML viewer must not delegate local-network-access",
+    );
     let probe: Record<string, unknown> | null = null;
     for (let i = 0; i < 80; i++) {
       const htmlFrame = viewerPage
@@ -483,6 +490,90 @@ export async function checkViewerPanes(engine: BrowserType = chromium) {
         .count()) === 1,
       "denied URL replaced existing viewer",
     );
+
+    // 6b. Authenticated browser UI URL viewers keep same-origin URLs opaque and
+    // grant cross-origin URLs allow-same-origin + allow="local-network-access".
+    const lanApp = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      tls: { cert: Bun.file(cert), key: Bun.file(key) },
+      fetch: () =>
+        new Response(
+          "<!doctype html><body><h1 id='lan-ok'>LAN App</h1></body>",
+          {
+            headers: { "Content-Type": "text/html; charset=utf-8" },
+          },
+        ),
+    });
+    try {
+      const openViewerURL = async (targetURL: string) => {
+        await viewerPage.evaluate(async (url) => {
+          const snap = await (await fetch("/rex/api/sessions")).json();
+          const sid = snap.sessions[0].session_id;
+          const iid = snap.instance_id;
+          const vblock = document
+            .querySelector<HTMLElement>(".pane.-viewer")
+            ?.getAttribute("data-block");
+          const res = await fetch("/rex/api/action", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              op: "open-viewer",
+              session: sid,
+              instance_id: iid,
+              block: vblock,
+              url,
+              focus: false,
+            }),
+          });
+          if (!res.ok) throw new Error(`open-viewer failed: ${res.status}`);
+        }, targetURL);
+      };
+
+      await openViewerURL(`${origin}/rex/static/manifest.json`);
+      await viewerPage.waitForFunction(() =>
+        document
+          .querySelector<HTMLIFrameElement>(".pane.-viewer iframe.viewer-frame")
+          ?.src.endsWith("/rex/static/manifest.json"),
+      );
+      assert.equal(
+        await viewerPage
+          .locator(".pane.-viewer iframe.viewer-frame")
+          .getAttribute("sandbox"),
+        "allow-scripts allow-forms allow-downloads",
+      );
+      assert.equal(
+        await viewerPage
+          .locator(".pane.-viewer iframe.viewer-frame")
+          .getAttribute("allow"),
+        null,
+        "same-origin URL viewer must not delegate local-network-access",
+      );
+
+      const crossOriginURL = `https://127.0.0.1:${lanApp.port}/`;
+      await openViewerURL(crossOriginURL);
+      await viewerPage.waitForFunction(
+        (expected) =>
+          document.querySelector<HTMLIFrameElement>(
+            ".pane.-viewer iframe.viewer-frame",
+          )?.src === expected,
+        crossOriginURL,
+      );
+      assert.equal(
+        await viewerPage
+          .locator(".pane.-viewer iframe.viewer-frame")
+          .getAttribute("sandbox"),
+        "allow-scripts allow-forms allow-same-origin allow-popups allow-downloads",
+      );
+      assert.equal(
+        await viewerPage
+          .locator(".pane.-viewer iframe.viewer-frame")
+          .getAttribute("allow"),
+        "local-network-access",
+      );
+    } finally {
+      await lanApp.stop(true);
+    }
 
     // 7. Closing the viewer pane revokes its capability URL immediately (404).
     await viewerPage.locator('.pane.-viewer [aria-label="Close pane"]').click();
