@@ -1186,7 +1186,6 @@ export function mountFileTreeViewer(
             handle.expand();
           }
         }
-        if (remaining <= 1) return;
         for (let attempt = 0; attempt < 40 && !disposed && tree; attempt++) {
           const loading = dirs.some(
             (d) => tree?.getDirectoryLoadState(d) === "loading",
@@ -1194,7 +1193,7 @@ export function mountFileTreeViewer(
           if (!loading) break;
           await new Promise((r) => setTimeout(r, 25));
         }
-        if (disposed || !tree) return;
+        if (remaining <= 1 || disposed || !tree) return;
         const rows = tree.getVisibleRows(
           0,
           Math.max(0, tree.getVisibleCount() - 1),

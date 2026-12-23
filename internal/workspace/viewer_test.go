@@ -376,8 +376,13 @@ func TestScopedSandboxRexServerIsolation(t *testing.T) {
 		"side":       "after",
 		"layout": map[string]any{
 			"block": map[string]any{
-				"flavor":  rexViewerFlavor,
-				"options": map[string]any{"path": "a.html"},
+				"flavor": rexViewerFlavor,
+				"options": map[string]any{
+					"path":         "a.html",
+					"target_block": "split",
+					"filter":       "sub",
+					"depth":        2,
+				},
 			},
 		},
 	})
@@ -392,6 +397,9 @@ func TestScopedSandboxRexServerIsolation(t *testing.T) {
 	})
 	if err != nil || stateRes["kind"] != "html" {
 		t.Fatalf("scoped viewer state failed: %v (%v)", stateRes, err)
+	}
+	if stateRes["target_block"] != "split" || stateRes["filter"] != "sub" || stateRes["depth"] != 2 {
+		t.Fatalf("session.new_split dropped file-tree viewer options: %+v", stateRes)
 	}
 
 	if _, err := call("block.close", map[string]any{"session_id": sessionA, "block_id": viewerID}); err != nil {

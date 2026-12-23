@@ -330,12 +330,16 @@ type rexLayout struct {
 		Flavor  string `json:"flavor"`
 		Label   string `json:"label"`
 		Options struct {
-			Command []string `json:"command"`
-			Input   string   `json:"initial_input"`
-			Path    string   `json:"path"`
-			URL     string   `json:"url"`
-			Title   string   `json:"title"`
-			Watch   *bool    `json:"watch"`
+			Command     []string `json:"command"`
+			Input       string   `json:"initial_input"`
+			Path        string   `json:"path"`
+			URL         string   `json:"url"`
+			Title       string   `json:"title"`
+			Watch       *bool    `json:"watch"`
+			Tree        *bool    `json:"tree"`
+			TargetBlock string   `json:"target_block"`
+			Filter      string   `json:"filter"`
+			Depth       *int     `json:"depth"`
 		} `json:"options"`
 	} `json:"block"`
 	Split json.RawMessage `json:"split"`
@@ -572,6 +576,10 @@ func applyLayoutBlockToAction(act *action, layout rexLayout) {
 	act.URL = layout.Block.Options.URL
 	act.Title = layout.Block.Options.Title
 	act.Watch = layout.Block.Options.Watch
+	act.Tree = layout.Block.Options.Tree
+	act.TargetBlock = layout.Block.Options.TargetBlock
+	act.Filter = layout.Block.Options.Filter
+	act.Depth = layout.Block.Options.Depth
 }
 
 func unsupported(message string) *rexError { return &rexError{"not_supported", message, 400} }
