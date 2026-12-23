@@ -1,4 +1,8 @@
-import { mountStlViewer, type StlViewerHandle } from "./stl-viewer";
+import {
+  mountStepViewer,
+  mountStlViewer,
+  type StlViewerHandle,
+} from "./stl-viewer";
 import type { ViewerMetadata } from "./workspace-state";
 
 export class WebViewer {
@@ -86,6 +90,9 @@ export class WebViewer {
     if (meta.kind === "url") return "URL";
     if (meta.kind === "directory") return "DIR";
     if (meta.kind === "stl") return "STL";
+    if (meta.kind === "step") {
+      return meta.mime === "model/iges" ? "IGES" : "STEP";
+    }
     const sub = meta.mime.split(";")[0]?.split("/")[1] ?? meta.kind;
     if (sub === "svg+xml") return "SVG";
     if (sub === "xhtml+xml") return "XHTML";
@@ -152,8 +159,9 @@ export class WebViewer {
 
     const src = this.buildURL(meta, true);
 
-    if (meta.kind === "stl") {
-      this.stlHandle = mountStlViewer(this.container, src, (summary) => {
+    if (meta.kind === "stl" || meta.kind === "step") {
+      const mount = meta.kind === "step" ? mountStepViewer : mountStlViewer;
+      this.stlHandle = mount(this.container, src, (summary) => {
         this.dimensionLabel = summary;
         if (this.currentMeta === meta) this.updateBadge(meta);
       });

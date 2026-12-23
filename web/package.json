@@ -11,7 +11,7 @@
     "fmt:check": "bun fmt --no-script --check",
     "lint": "bun lint --no-script --type-aware --quiet src && bun lint --no-script --max-warnings=0 src tests",
     "typecheck": "bun check --no-script",
-    "build": "bun run typecheck && bun build src/workspace.ts --outfile=dist/static/js/workspace.js --target=browser --minify && bun ../scripts/build-vendor-three.ts && cp node_modules/ghostty-web/ghostty-vt.wasm dist/static/js/ && cp -R assets/. dist/static/ && cp -R ../licenses dist/static/ && cp ../THIRD_PARTY_NOTICES.md dist/static/ && cp index.html dist/"
+    "build": "bun run typecheck && bun build src/workspace.ts --outfile=dist/static/js/workspace.js --target=browser --minify && bun build src/step-worker.ts --outfile=dist/static/js/step-worker.js --target=browser --minify && bun ../scripts/build-vendor-three.ts && cp node_modules/ghostty-web/ghostty-vt.wasm vendor/stepwright/stepwright_wasm_bg.wasm dist/static/js/ && cp -R assets/. dist/static/ && cp -R ../licenses dist/static/ && cp ../THIRD_PARTY_NOTICES.md dist/static/ && cp index.html dist/"
   },
   "dependencies": {
     "ghostty-web": "github:rcarmo/ghostty-web#4e13ee951fa2415d2c95a934e55384818950156b",

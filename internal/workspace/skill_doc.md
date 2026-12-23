@@ -1,6 +1,6 @@
 ---
 name: rexweb
-description: Open and update HTML, 3D STL models, interactive Three.js visualisations, images, SVG, video, audio, PDF and directory viewer panes in the current rexweb session.
+description: Open and update HTML, 3D STL and STEP/IGES CAD models, interactive Three.js visualisations, images, SVG, video, audio, PDF and directory viewer panes in the current rexweb session.
 ---
 <!-- managed-by: rexweb -->
 
@@ -16,13 +16,14 @@ Inside a `rexweb` terminal, environment variables identify your session, pane an
 
 ## Open or update a viewer pane
 
-Use `rexweb view` to display any browser-renderable workspace file (HTML with relative CSS/JS/images, binary or ASCII `.stl` 3D meshes, PNG/JPEG/WebP/GIF/AVIF, SVG, MP4/WebM/Ogg video and audio, PDF, plain text, or a directory) in a pane:
+Use `rexweb view` to display any browser-renderable workspace file (HTML with relative CSS/JS/images, `.step`/`.stp`/`.iges`/`.igs` B-Rep CAD models, binary or ASCII `.stl` 3D meshes, PNG/JPEG/WebP/GIF/AVIF, SVG, MP4/WebM/Ogg video and audio, PDF, plain text, or a directory) in a pane:
 
 ```sh
 # Split a viewer pane to the right of your terminal
 rexweb view report.html
 
-# View a binary or ASCII 3D STL mesh directly (orbit, zoom, wireframe, spin, dimensions)
+# View a STEP/IGES CAD model or binary/ASCII 3D STL mesh directly
+rexweb view housing.step
 rexweb view bracket.stl
 
 # Split below at 40% height with a custom label, keeping focus in the shell
@@ -47,7 +48,7 @@ External `http://` and `https://` URLs follow the server's `-viewer-policy` (`wo
 
 `rexweb` bakes `three@0.188.0` directly into the server binary. You can use it in two ways without internet access, npm installs, or external CDNs:
 
-1. **Direct `.stl` viewing**: `rexweb view model.stl` renders binary or ASCII STL files with orbit/pan/zoom, 3-point lighting, ground grid, `Wire` / `Spin` / `Reset` controls, triangle count, and `W×D×H` bounding-box dimensions. Regenerating `model.stl` reloads the mesh automatically.
+1. **Direct `.step` / `.stp` / `.igs` / `.iges` and `.stl` viewing**: `rexweb view part.step` tessellates STEP (AP203/AP214/AP242) and IGES 5.3 B-Rep models in a lazy WebAssembly worker with smooth surface normals, per-part CAD colours, solid/triangle counts, and `W×H×D` millimetre dimensions; `rexweb view model.stl` renders binary or ASCII STL meshes in the same WebGL2 CAD viewport (`Wire` / `Spin` / `Reset`). Regenerating the file reloads the mesh automatically.
 2. **Custom interactive HTML visualisations beyond STL**: Any HTML file opened in `rexweb view` (at any directory depth) can import `./_vendor/three/three.module.js` and `./_vendor/three/addons.js` (`OrbitControls`, `STLLoader`, `STLExporter`, `OBJLoader`, `GLTFLoader`, `PLYLoader`, `RoomEnvironment`) to build:
    - 3D scatter plots, surface/terrain meshes, point clouds, and scientific or financial visualisations
    - Multi-part CAD/GLTF/OBJ/PLY assemblies, procedural geometry, and robotics/kinematics previews

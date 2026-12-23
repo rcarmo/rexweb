@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -546,6 +547,10 @@ func classifyViewerExtension(relPath string, sniff []byte) (mimeType, kind strin
 		return "application/pdf", "pdf"
 	case ".stl":
 		return "model/stl", "stl"
+	case ".step", ".stp", ".p21":
+		return "model/step", "step"
+	case ".iges", ".igs":
+		return "model/iges", "step"
 	case ".obj":
 		return "model/obj", "binary"
 	case ".ply":
@@ -594,6 +599,9 @@ func classifyViewerExtension(relPath string, sniff []byte) (mimeType, kind strin
 		return "text/plain; charset=utf-8", "text"
 	}
 	if len(sniff) > 0 {
+		if bytes.HasPrefix(bytes.TrimLeft(sniff, " \t\r\n"), []byte("ISO-10303-21;")) {
+			return "model/step", "step"
+		}
 		detected := http.DetectContentType(sniff)
 		switch {
 		case strings.HasPrefix(detected, "text/html"):
@@ -914,7 +922,7 @@ func viewerCreatorDescriptor(hostID string) fields {
 	return fields{
 		"name":        rexViewerCreator,
 		"title":       "Viewer",
-		"description": "Display workspace HTML (with vendored three.js at ./_vendor/three/), STL 3D models, images, SVG, video, audio, PDFs, directories, or URLs.",
+		"description": "Display workspace HTML (with vendored three.js at ./_vendor/three/), STL and STEP/IGES 3D models, images, SVG, video, audio, PDFs, directories, or URLs.",
 		"host_id":     hostID,
 		"flavors": []fields{{
 			"name":        "view",

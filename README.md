@@ -60,13 +60,15 @@ cannot disconnect a native Rex viewer.
 
 ## Viewer panes
 
-Open HTML pages (including relative CSS, scripts and images), binary or ASCII
+Open HTML pages (including relative CSS, scripts and images), `.step`/`.stp` and
+`.iges`/`.igs` B-Rep CAD models, binary or ASCII
 3D `.stl` meshes, PNG/JPEG/WebP/GIF/AVIF images, SVG diagrams, MP4/WebM/Ogg
 video and audio, PDFs, or workspace directories in a viewer pane
 (`io.github.rcarmo.rexweb.viewer.view`):
 
 ```sh
 rexweb view report.html
+rexweb view assembly.step
 rexweb view part.stl
 rexweb view plots/latency.svg --split below --ratio 40 --no-focus
 rexweb view docs/spec.pdf --tab "Spec"

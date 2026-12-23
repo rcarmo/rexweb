@@ -1,14 +1,17 @@
 /**
- * High-performance single-VBO WebGL2 CAD STL viewer (with WebGL1 and 2D Canvas
- * fallbacks). Parses binary and ASCII STL into one interleaved Float32Array
- * with zero substring/array allocations, computes flat-facet lighting in the
- * vertex shader for 1-instruction Early-Z solid fragment rendering, and uses a
- * post-paint self-clocked timer so Spin never saturates Firefox or software GL.
+ * High-performance single-VBO WebGL2 CAD STL & STEP/IGES viewer (with 2D Canvas
+ * fallback). Parses binary/ASCII STL directly or tessellates STEP/IGES B-Rep
+ * geometry via a lazy stepwright Web Worker, supporting smooth surface normals,
+ * optional per-part CAD RGB colours, and a post-paint self-clocked Spin timer.
  */
+
+import type { StepWorkerResponse } from "./step-worker";
 
 export interface ParsedStl {
   /** Interleaved [px, py, pz, nx, ny, nz] * 3 * triangles, centred & normalized. */
   vertices: Float32Array;
+  /** Optional [r, g, b, useCustom] * 3 * triangles (4 bytes/vertex). */
+  colors?: Uint8Array;
   triangles: number;
   size: [number, number, number];
   normHeight: number;
@@ -21,6 +24,7 @@ export interface StlViewerHandle {
 
 const SPIN_REST_MS = 45; // Guaranteed post-paint idle breathing time (~20 fps max)
 const SPIN_RAD_PER_SEC = 0.3; // ~17 deg/s (~21s per full revolution)
+const MAX_STEP_BYTES = 64 * 1024 * 1024; // 64 MiB cap for browser B-Rep tessellation
 
 export function parseStlBuffer(buffer: ArrayBuffer): ParsedStl {
   if (buffer.byteLength >= 84) {
@@ -373,21 +377,22 @@ function fmtCount(n: number): string {
   return String(n);
 }
 
-export function mountStlViewer(
+function createCadStage(
   container: HTMLElement,
-  src: string,
-  onSummary: (summary: string) => void,
-): StlViewerHandle {
-  let disposed = false;
-  let visible = true;
-  let engine: { setVisible(v: boolean): void; dispose(): void } | undefined;
-  const abortController = new AbortController();
-
+  loadingMessage: string,
+): {
+  stage: HTMLDivElement;
+  statusOverlay: HTMLDivElement;
+  controlsBar: HTMLDivElement;
+  wireBtn: HTMLButtonElement;
+  spinBtn: HTMLButtonElement;
+  resetBtn: HTMLButtonElement;
+} {
   const stage = document.createElement("div");
   stage.className = "viewer-stage -stl";
   const statusOverlay = document.createElement("div");
   statusOverlay.className = "stl-loading";
-  statusOverlay.textContent = "Loading 3D mesh…";
+  statusOverlay.textContent = loadingMessage;
   stage.append(statusOverlay);
 
   const controlsBar = document.createElement("div");
@@ -414,6 +419,21 @@ export function mountStlViewer(
   controlsBar.append(wireBtn, spinBtn, resetBtn);
   stage.append(controlsBar);
   container.append(stage);
+
+  return { stage, statusOverlay, controlsBar, wireBtn, spinBtn, resetBtn };
+}
+
+export function mountStlViewer(
+  container: HTMLElement,
+  src: string,
+  onSummary: (summary: string) => void,
+): StlViewerHandle {
+  let disposed = false;
+  let visible = true;
+  let engine: { setVisible(v: boolean): void; dispose(): void } | undefined;
+  const abortController = new AbortController();
+  const { stage, statusOverlay, controlsBar, wireBtn, spinBtn, resetBtn } =
+    createCadStage(container, "Loading 3D mesh…");
 
   void (async () => {
     try {
@@ -451,6 +471,113 @@ export function mountStlViewer(
     dispose() {
       disposed = true;
       abortController.abort();
+      engine?.dispose();
+      engine = undefined;
+    },
+  };
+}
+
+export function mountStepViewer(
+  container: HTMLElement,
+  src: string,
+  onSummary: (summary: string) => void,
+): StlViewerHandle {
+  let disposed = false;
+  let visible = true;
+  let engine: { setVisible(v: boolean): void; dispose(): void } | undefined;
+  let worker: Worker | undefined;
+  const abortController = new AbortController();
+  const { stage, statusOverlay, controlsBar, wireBtn, spinBtn, resetBtn } =
+    createCadStage(container, "Tessellating CAD model…");
+
+  const stopWorker = () => {
+    if (worker) {
+      worker.terminate();
+      worker = undefined;
+    }
+  };
+
+  void (async () => {
+    try {
+      const response = await fetch(src, { signal: abortController.signal });
+      if (disposed) return;
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status} loading CAD model`);
+      }
+      const contentLen = Number(response.headers.get("Content-Length") ?? "0");
+      if (contentLen > MAX_STEP_BYTES) {
+        throw new Error("CAD file exceeds 64 MiB viewer limit");
+      }
+      const buffer = await response.arrayBuffer();
+      if (disposed) return;
+      if (buffer.byteLength > MAX_STEP_BYTES) {
+        throw new Error("CAD file exceeds 64 MiB viewer limit");
+      }
+
+      const workerUrl = new URL("static/js/step-worker.js", document.baseURI)
+        .href;
+      const wasmUrl = new URL(
+        "static/js/stepwright_wasm_bg.wasm",
+        document.baseURI,
+      ).href;
+
+      const result = await new Promise<
+        Extract<StepWorkerResponse, { ok: true }>
+      >((resolve, reject) => {
+        const w = new Worker(workerUrl, { type: "module" });
+        worker = w;
+        w.onmessage = (ev: MessageEvent<StepWorkerResponse>) => {
+          stopWorker();
+          if (ev.data.ok) resolve(ev.data);
+          else reject(new Error(ev.data.error));
+        };
+        w.onerror = (ev) => {
+          stopWorker();
+          reject(new Error(ev.message || "STEP worker failed"));
+        };
+        w.postMessage({ bytes: buffer, wasmUrl }, [buffer]);
+      });
+      if (disposed) return;
+
+      const parsed: ParsedStl = {
+        vertices: new Float32Array(result.vertices),
+        colors: result.colors ? new Uint8Array(result.colors) : undefined,
+        triangles: result.triangles,
+        size: result.size,
+        normHeight: result.normHeight,
+      };
+      statusOverlay.remove();
+      controlsBar.hidden = false;
+      stage.dataset.triangles = String(parsed.triangles);
+      stage.dataset.solids = String(result.solids);
+      const solidPart =
+        result.solids > 0
+          ? `${result.solids} ${result.solids === 1 ? "solid" : "solids"} · `
+          : "";
+      onSummary(
+        `${solidPart}${fmtCount(parsed.triangles)} tris · ${fmtDim(parsed.size[0])}×${fmtDim(parsed.size[1])}×${fmtDim(parsed.size[2])}`,
+      );
+
+      engine =
+        tryMountWebGL(stage, parsed, wireBtn, spinBtn, resetBtn) ??
+        mountCanvas2DFallback(stage, parsed, wireBtn, spinBtn, resetBtn);
+      engine.setVisible(visible);
+    } catch (err) {
+      stopWorker();
+      if (disposed) return;
+      statusOverlay.textContent = `Could not load CAD model: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  })();
+
+  return {
+    setVisible(next: boolean) {
+      visible = next;
+      engine?.setVisible(next);
+    },
+    dispose() {
+      disposed = true;
+      abortController.abort();
+      stopWorker();
       engine?.dispose();
       engine = undefined;
     },
@@ -633,21 +760,39 @@ function tryMountWebGL(
     isFirefox ||
     /llvmpipe|SwiftShader|Software|Basic Render/i.test(rendererName);
 
-  // Solid program computes flat-facet CAD lighting in the vertex shader so the
-  // fragment shader is a single assignment with full hardware Early-Z culling.
+  // Solid program interpolates surface normals (smooth for STEP/IGES NURBS and
+  // analytic faces; automatically flat for STL facets with identical vertex
+  // normals) and blends optional per-part CAD RGB colours without `discard`,
+  // keeping hardware Early-Z culling intact.
   const solidProg = compileProgram(
     gl,
     `#version 300 es
     layout(location = 0) in vec3 aPos;
     layout(location = 1) in vec3 aNorm;
+    layout(location = 2) in vec4 aColor;
     uniform mat4 uMVP;
     uniform vec3 uColor;
-    uniform vec3 uEyePos;
-    flat out vec3 vLitColor;
+    out vec3 vPos;
+    out vec3 vNorm;
+    out vec3 vBaseColor;
     void main() {
       gl_Position = uMVP * vec4(aPos, 1.0);
-      vec3 viewDir = normalize(uEyePos - aPos);
-      vec3 n = dot(aNorm, viewDir) < 0.0 ? -aNorm : aNorm;
+      vPos = aPos;
+      vNorm = aNorm;
+      vBaseColor = mix(uColor, aColor.rgb, aColor.a);
+    }`,
+    `#version 300 es
+    precision mediump float;
+    in vec3 vPos;
+    in vec3 vNorm;
+    in vec3 vBaseColor;
+    uniform vec3 uEyePos;
+    out vec4 outColor;
+    void main() {
+      vec3 viewDir = normalize(uEyePos - vPos);
+      float nLen = length(vNorm);
+      vec3 n = nLen > 1e-5 ? (vNorm / nLen) : vec3(0.0, 1.0, 0.0);
+      if (dot(n, viewDir) < 0.0) n = -n;
       float hemi = 0.5 + 0.5 * n.y;
       vec3 keyDir = vec3(0.557, 0.729, 0.398);
       vec3 rimDir = vec3(-0.621, 0.351, -0.701);
@@ -656,14 +801,7 @@ function tryMountWebGL(
       vec3 halfV = normalize(viewDir + keyDir);
       float spec = pow(max(dot(n, halfV), 0.0), 24.0) * 0.2;
       float lit = 0.24 + 0.24 * hemi + 0.52 * key + 0.18 * rim;
-      vLitColor = uColor * lit + vec3(spec);
-    }`,
-    `#version 300 es
-    precision mediump float;
-    flat in vec3 vLitColor;
-    out vec4 outColor;
-    void main() {
-      outColor = vec4(vLitColor, 1.0);
+      outColor = vec4(vBaseColor * lit + vec3(spec), 1.0);
     }`,
   );
 
@@ -718,6 +856,7 @@ function tryMountWebGL(
 
   const meshVao = gl.createVertexArray()!;
   const meshVbo = gl.createBuffer()!;
+  let colorVbo: WebGLBuffer | undefined;
   gl.bindVertexArray(meshVao);
   gl.bindBuffer(gl.ARRAY_BUFFER, meshVbo);
   gl.bufferData(gl.ARRAY_BUFFER, parsed.vertices, gl.STATIC_DRAW);
@@ -725,6 +864,16 @@ function tryMountWebGL(
   gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
   gl.enableVertexAttribArray(1);
   gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+  if (parsed.colors) {
+    colorVbo = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, colorVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, parsed.colors, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 4, 0);
+  } else {
+    gl.disableVertexAttribArray(2);
+    gl.vertexAttrib4f(2, 0, 0, 0, 0);
+  }
 
   const gridVerts = buildGridVertices();
   const gridVao = gl.createVertexArray()!;
@@ -997,6 +1146,7 @@ function tryMountWebGL(
       resizeObserver.disconnect();
       themeObserver.disconnect();
       gl.deleteBuffer(meshVbo);
+      if (colorVbo) gl.deleteBuffer(colorVbo);
       gl.deleteVertexArray(meshVao);
       gl.deleteBuffer(gridVbo);
       gl.deleteVertexArray(gridVao);
@@ -1037,6 +1187,7 @@ function mountCanvas2DFallback(
   const depths = new Float32Array(sampledCount);
   const screenCoords = new Float32Array(sampledCount * 6);
   const shades = new Uint8Array(sampledCount);
+  const triIndices = new Int32Array(sampledCount);
 
   const stopSpin = () => {
     if (spinTimer !== undefined) {
@@ -1092,12 +1243,14 @@ function mountCanvas2DFallback(
       );
       depths[count] = zSum;
       shades[count] = Math.round(shade * 255);
+      triIndices[count] = t;
       order[count] = count;
       count++;
     }
 
     const activeOrder = order.subarray(0, count);
     activeOrder.sort((a, b) => depths[a] - depths[b]);
+    const colors = parsed.colors;
 
     ctx.lineJoin = "round";
     ctx.lineWidth = wireframe ? 1 : 0.5;
@@ -1105,9 +1258,14 @@ function mountCanvas2DFallback(
       const idx = activeOrder[i];
       const c = idx * 6;
       const s = shades[idx] / 255;
-      const r = Math.round(palette.accent[0] * 255 * s);
-      const g = Math.round(palette.accent[1] * 255 * s);
-      const b = Math.round(palette.accent[2] * 255 * s);
+      const cOff = triIndices[idx] * 12;
+      const custom = colors && colors[cOff + 3] > 0;
+      const baseR = custom ? colors[cOff] : palette.accent[0] * 255;
+      const baseG = custom ? colors[cOff + 1] : palette.accent[1] * 255;
+      const baseB = custom ? colors[cOff + 2] : palette.accent[2] * 255;
+      const r = Math.round(baseR * s);
+      const g = Math.round(baseG * s);
+      const b = Math.round(baseB * s);
       const color = `rgb(${r},${g},${b})`;
       ctx.beginPath();
       ctx.moveTo(screenCoords[c], screenCoords[c + 1]);

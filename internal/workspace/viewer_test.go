@@ -36,6 +36,15 @@ func TestViewerBlockConfinementRangeAndRevocation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "part.stl"), []byte("solid p\nendsolid p\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(root, "part.step"), []byte("ISO-10303-21;\nEND-ISO-10303-21;\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "part.igs"), []byte("S      1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "raw-step"), []byte("ISO-10303-21;\nHEADER;\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(outside, filepath.Join(root, "escape-link.txt")); err != nil {
 		t.Fatal(err)
 	}
@@ -125,6 +134,34 @@ func TestViewerBlockConfinementRangeAndRevocation(t *testing.T) {
 	s.ServeViewerContent(stlRec, stlReq)
 	if stlRec.Code != http.StatusOK || stlRec.Header().Get("Content-Type") != "model/stl" {
 		t.Fatalf("STL fetch failed: status=%d type=%q", stlRec.Code, stlRec.Header().Get("Content-Type"))
+	}
+	for _, tc := range []struct {
+		rel  string
+		mime string
+		kind string
+	}{
+		{"part.step", "model/step", "step"},
+		{"part.igs", "model/iges", "step"},
+		{"raw-step", "model/step", "step"},
+	} {
+		cReq := httptest.NewRequest(http.MethodGet, "/viewer/"+v.token+"/"+tc.rel, nil)
+		cRec := httptest.NewRecorder()
+		s.ServeViewerContent(cRec, cReq)
+		if cRec.Code != http.StatusOK || cRec.Header().Get("Content-Type") != tc.mime {
+			t.Fatalf("CAD fetch %q failed: status=%d type=%q", tc.rel, cRec.Code, cRec.Header().Get("Content-Type"))
+		}
+		if _, err := s.mutate(action{Op: "open-viewer", Session: sessionID, Block: v.id, Path: tc.rel}); err != nil {
+			t.Fatalf("open-viewer %q: %v", tc.rel, err)
+		}
+		s.mu.Lock()
+		_, _, curViewers, curRoot := s.browserWorkspaceWithViewersLocked(sessionID)
+		s.mu.Unlock()
+		tmpView := fields{}
+		addBrowserViewerMetadata(tmpView, curViewers, curRoot)
+		gotMeta := tmpView["viewer_metadata"].(map[string]*browserViewerMetadata)[v.id]
+		if gotMeta.Kind != tc.kind || gotMeta.Mime != tc.mime {
+			t.Fatalf("metadata for %q: got kind=%q mime=%q, want kind=%q mime=%q", tc.rel, gotMeta.Kind, gotMeta.Mime, tc.kind, tc.mime)
+		}
 	}
 	for _, vendorPath := range []string{
 		"/viewer/" + v.token + "/_vendor/three/three.module.js",
