@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.4 — 2026-12-23
+
+- Set `allow="local-network-access"` on admitted cross-origin URL viewer `<iframe>` elements so Chromium can delegate Local Network Access permission when framing self-hosted LAN or loopback web applications. Workspace HTML and same-origin URL viewers keep their opaque-origin sandbox without local-network delegation.
+
 ## 0.6.3 — 2026-12-22
 
 - Preserve inline Kitty images across tab switches, reloads and **Take over here** browser handoffs, including multi-megabyte renders in Pi and other alternate-screen TUIs that upload an image once and redraw by image ID after the upload has aged out of the 512 KiB PTY history ring. The server VT engine decodes PNG uploads up to 16 MiB (`8192×8192`, 16M pixels), retains up to 96 MiB of Kitty image data (96 MiB on desktop browsers, 32 MiB on mobile), sets default cell pixel geometry before a browser attaches, strips split APC tails and orphaned `m=1`/`m=0` continuations from truncated history, and replays active placements plus cached offscreen image IDs in `["kitty", …]` reset frames backed by a 48 MiB compressed wire cache.
