@@ -21,6 +21,7 @@ import {
   type Block,
   type Session,
   type View,
+  type ViewerMetadata,
   type WorkspaceSnapshot,
   type WorkspaceWindow,
 } from "./workspace-state";
@@ -321,6 +322,88 @@ function icon(name: string) {
   return svg;
 }
 
+function viewerIconName(meta?: ViewerMetadata): string {
+  switch (meta?.kind) {
+    case "directory":
+      return "folder-tree";
+    case "markdown":
+      return "markdown";
+    case "stl":
+    case "step":
+      return "cube";
+    case "url":
+      return "globe";
+    case "html":
+      return "html";
+    case "pdf":
+      return "pdf";
+    case "video":
+      return "video";
+    case "audio":
+      return "audio";
+    case "image":
+      return "viewer";
+    case "text": {
+      const p = (meta.entry_path ?? meta.path ?? "").toLowerCase();
+      if (
+        p.endsWith(".txt") ||
+        p.endsWith(".log") ||
+        p.endsWith(".csv") ||
+        p.endsWith(".tsv")
+      ) {
+        return "file-text";
+      }
+      return "code";
+    }
+    default:
+      return "viewer";
+  }
+}
+
+function windowIconName(entry: WorkspaceWindow): string {
+  const focused = entry.focused_block_id;
+  if (!focused || !view) return "terminal";
+  const viewerMeta = view.viewer_metadata?.[focused];
+  if (viewerMeta) return viewerIconName(viewerMeta);
+  const block = entry.layers[0]?.blocks?.find((b) => b.block_id === focused);
+  if (block?.creator_name === VIEWER_CREATOR) return "viewer";
+  return "terminal";
+}
+
+function setElementIcon(parent: Element | null, name: string) {
+  const use = parent?.querySelector<SVGUseElement>("svg.icon > use");
+  const want = `#icon-${name}`;
+  if (use && use.getAttribute("href") !== want) {
+    use.setAttribute("href", want);
+  }
+}
+
+function normalizeOscPwd(raw?: string): string {
+  if (!raw) return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("file://")) {
+    try {
+      return decodeURIComponent(new URL(trimmed).pathname);
+    } catch {
+      return "";
+    }
+  }
+  return trimmed;
+}
+
+function focusedPaneDirectory(): string {
+  const focused = activeWindow?.focused_block_id;
+  if (!focused || !view) return "";
+  const vMeta = view.viewer_metadata?.[focused];
+  if (vMeta?.path) {
+    if (vMeta.kind === "directory") return vMeta.path;
+    const slash = vMeta.path.lastIndexOf("/");
+    return slash > 0 ? vMeta.path.slice(0, slash) : slash === 0 ? "/" : "";
+  }
+  return normalizeOscPwd(view.terminal_metadata?.[focused]?.pwd);
+}
+
 function terminalTheme() {
   return activeTheme.terminal;
 }
@@ -522,12 +605,27 @@ function updateMetadata(next: View) {
     if (!pane?.viewer) continue;
     pane.viewer.update(metadata);
     pane.viewer.refreshTargets();
+    setElementIcon(
+      pane.element.querySelector(".pane-title"),
+      viewerIconName(metadata),
+    );
     const label = pane.element.querySelector<HTMLElement>(".pane-label");
     if (label) {
       const title = metadata.title || "Viewer";
       const tip = metadata.url || metadata.path || title;
       if (label.textContent !== title) label.textContent = title;
       if (label.title !== tip) label.title = tip;
+    }
+  }
+  for (const win of next.windows) {
+    const tabBtn = windows.querySelector<HTMLElement>(
+      `[data-window="${CSS.escape(win.window_id)}"]`,
+    );
+    if (tabBtn) {
+      const focusedMeta = next.viewer_metadata?.[win.focused_block_id];
+      if (focusedMeta) {
+        setElementIcon(tabBtn, viewerIconName(focusedMeta));
+      }
     }
   }
 }
@@ -825,7 +923,10 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
     const badge = document.createElement("span");
     badge.className = "pane-status";
     badge.hidden = true;
-    title.append(icon(isViewer ? "viewer" : "terminal"), label, bell, badge);
+    const initialIcon = isViewer
+      ? viewerIconName(view?.viewer_metadata?.[id])
+      : "terminal";
+    title.append(icon(initialIcon), label, bell, badge);
     const actions = document.createElement("div");
     actions.className = "pane-actions";
 
@@ -960,10 +1061,11 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
             focus: false,
           });
         },
-        openInCurrentBlock: (targetPath) => {
+        openInCurrentBlock: (targetPath, tree) => {
           void act("open-viewer", {
             block: id,
             path: targetPath,
+            ...(tree ? { tree: true } : {}),
             focus: false,
           });
         },
@@ -1022,6 +1124,10 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
     const meta = view?.viewer_metadata?.[id];
     pane.element.querySelector(".pane-label")!.textContent =
       meta?.title || block.label || "Viewer";
+    setElementIcon(
+      pane.element.querySelector(".pane-title"),
+      viewerIconName(meta),
+    );
     if (meta) pane.viewer?.update(meta);
     pane.viewer?.refreshTargets();
   } else {
@@ -1225,7 +1331,7 @@ function render() {
       const label = document.createElement("span");
       label.textContent = entry.label || "Group 1";
       button.title = label.textContent;
-      button.append(icon("terminal"), label);
+      button.append(icon(windowIconName(entry)), label);
       button.setAttribute("aria-current", String(entry === activeWindow));
       button.addEventListener("click", () => {
         if (entry.window_id !== activeWindow?.window_id)
@@ -1324,82 +1430,109 @@ function runCommand(
   if (
     op === "create" ||
     op === "open-viewer" ||
+    op === "open-file-browser" ||
     op === "change-viewer" ||
     op === "rename" ||
     op === "rename-window" ||
     op === "destroy" ||
     op === "close-block"
   ) {
-    const openingViewer = op === "open-viewer" || op === "change-viewer";
+    const openingTree = op === "open-file-browser";
+    const openingViewer =
+      op === "open-viewer" || op === "change-viewer" || openingTree;
     const renaming = op === "rename" || op === "rename-window";
     const naming = op === "create" || renaming || openingViewer;
     const isViewerPane = panes.get(block ?? "")?.kind === "viewer";
     const label =
       op === "create"
         ? "New session"
-        : op === "open-viewer"
-          ? "Open viewer"
-          : op === "change-viewer"
-            ? "Change viewer target"
-            : op === "rename-window"
-              ? "Rename tab"
-              : op === "rename"
-                ? "Rename session"
-                : op === "destroy"
-                  ? "End session?"
-                  : "Close pane?";
+        : openingTree
+          ? "Open file browser"
+          : op === "open-viewer"
+            ? "Open viewer"
+            : op === "change-viewer"
+              ? "Change viewer target"
+              : op === "rename-window"
+                ? "Rename tab"
+                : op === "rename"
+                  ? "Rename session"
+                  : op === "destroy"
+                    ? "End session?"
+                    : "Close pane?";
     document.querySelector("#action-title")!.textContent = label;
-    document.querySelector("#action-description")!.textContent = openingViewer
-      ? "Enter a workspace path (file or directory) or an HTTP(S) URL."
-      : naming
-        ? op === "create"
-          ? "Start a new terminal workspace."
-          : op === "rename-window"
-            ? "Choose a name for this tab."
-            : "Choose a name for this workspace."
-        : op === "destroy"
-          ? `This will end “${view?.label || "this session"}” and its running programs.`
-          : isViewerPane
-            ? "This will close this viewer pane."
-            : "This will close this terminal and its running program.";
+    document.querySelector("#action-description")!.textContent = openingTree
+      ? "Enter the starting directory path for the file browser."
+      : openingViewer
+        ? "Enter a workspace path (file or directory) or an HTTP(S) URL."
+        : naming
+          ? op === "create"
+            ? "Start a new terminal workspace."
+            : op === "rename-window"
+              ? "Choose a name for this tab."
+              : "Choose a name for this workspace."
+          : op === "destroy"
+            ? `This will end “${view?.label || "this session"}” and its running programs.`
+            : isViewerPane
+              ? "This will close this viewer pane."
+              : "This will close this terminal and its running program.";
     const nameLabel = document.querySelector<HTMLElement>("#action-label")!;
     nameLabel.hidden = !naming;
-    nameLabel.textContent = openingViewer
-      ? "Path or URL"
-      : op === "rename-window"
-        ? "Tab name"
-        : "Session name";
+    nameLabel.textContent = openingTree
+      ? "Directory path"
+      : openingViewer
+        ? "Path or URL"
+        : op === "rename-window"
+          ? "Tab name"
+          : "Session name";
     actionName.hidden = !naming;
     actionName.disabled = !naming;
     actionName.maxLength = openingViewer ? 1024 : 128;
-    actionName.placeholder = openingViewer ? "report.html or ." : "";
+    actionName.placeholder = openingTree
+      ? "src, docs, or /path/to/dir"
+      : openingViewer
+        ? "report.html or ."
+        : "";
     const existingMeta = block ? view?.viewer_metadata?.[block] : undefined;
     actionName.value =
       op === "change-viewer"
         ? existingMeta?.url || existingMeta?.path || "."
-        : op === "open-viewer"
-          ? initialName || "."
-          : op === "rename"
-            ? (view?.label ?? "")
-            : op === "rename-window"
-              ? initialName || activeWindow?.label || ""
-              : initialName;
+        : openingTree
+          ? initialName || focusedPaneDirectory()
+          : op === "open-viewer"
+            ? initialName || "."
+            : op === "rename"
+              ? (view?.label ?? "")
+              : op === "rename-window"
+                ? initialName || activeWindow?.label || ""
+                : initialName;
     const submit = document.querySelector<HTMLButtonElement>("#action-submit")!;
     submit.textContent =
       op === "create"
         ? "Create session"
-        : openingViewer
-          ? op === "change-viewer"
-            ? "Load target"
-            : "Open viewer"
-          : renaming
-            ? "Save name"
-            : op === "destroy"
-              ? "End session"
-              : "Close pane";
+        : openingTree
+          ? "Open file browser"
+          : openingViewer
+            ? op === "change-viewer"
+              ? "Load target"
+              : "Open viewer"
+            : renaming
+              ? "Save name"
+              : op === "destroy"
+                ? "End session"
+                : "Close pane";
     submit.classList.toggle("danger", !naming);
     const targetSession = sessionId;
     pendingAction = () => {
+      if (openingTree) {
+        const targetDir =
+          actionName.value.trim() || focusedPaneDirectory() || ".";
+        void act("open-viewer", {
+          session: targetSession,
+          path: targetDir,
+          tree: true,
+        });
+        return;
+      }
       if (openingViewer) {
         const target = actionName.value.trim() || ".";
         const isUrl = /^https?:\/\//i.test(target);
@@ -1606,29 +1739,34 @@ function renderChooser() {
               run: () => runCommand("open-viewer"),
             },
             {
-              label: "Open file browser",
-              glyph: "viewer",
-              run: () => {
-                chooser.close();
-                void act("open-viewer", {
-                  path: ".",
-                  tree: true,
-                  title: "Files",
-                });
-              },
+              label: "Open file browser…",
+              glyph: "folder-tree",
+              run: () => runCommand("open-file-browser"),
             },
             ...(panes.get(activeWindow?.focused_block_id ?? "")?.kind ===
             "viewer"
               ? [
                   {
                     label: "Change viewer target…",
-                    glyph: "viewer",
-                    run: () => runCommand("change-viewer"),
+                    glyph: viewerIconName(
+                      view?.viewer_metadata?.[
+                        activeWindow?.focused_block_id ?? ""
+                      ],
+                    ),
+                    run: () =>
+                      runCommand(
+                        "change-viewer",
+                        activeWindow?.focused_block_id,
+                      ),
                   },
                   {
                     label: "Reload viewer",
                     glyph: "reload",
-                    run: () => runCommand("reload-viewer"),
+                    run: () =>
+                      runCommand(
+                        "reload-viewer",
+                        activeWindow?.focused_block_id,
+                      ),
                   },
                 ]
               : []),

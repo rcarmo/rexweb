@@ -49,26 +49,32 @@ func ValidViewerPolicy(value string) bool {
 }
 
 type viewerOptions struct {
-	Path  string `json:"path"`
-	URL   string `json:"url"`
-	Title string `json:"title"`
-	Watch *bool  `json:"watch"`
-	Tree  *bool  `json:"tree"`
+	Path        string `json:"path"`
+	URL         string `json:"url"`
+	Title       string `json:"title"`
+	Watch       *bool  `json:"watch"`
+	Tree        *bool  `json:"tree"`
+	TargetBlock string `json:"target_block"`
+	Filter      string `json:"filter"`
+	Depth       *int   `json:"depth"`
 }
 
 type browserViewerMetadata struct {
-	Generation uint64 `json:"generation"`
-	Kind       string `json:"kind"`
-	SourceKind string `json:"source_kind"`
-	Title      string `json:"title"`
-	Path       string `json:"path,omitempty"`
-	EntryPath  string `json:"entry_path,omitempty"`
-	URL        string `json:"url,omitempty"`
-	Src        string `json:"src"`
-	Mime       string `json:"mime"`
-	Size       int64  `json:"size,omitempty"`
-	Status     string `json:"status"`
-	Error      string `json:"error,omitempty"`
+	Generation  uint64 `json:"generation"`
+	Kind        string `json:"kind"`
+	SourceKind  string `json:"source_kind"`
+	Title       string `json:"title"`
+	Path        string `json:"path,omitempty"`
+	EntryPath   string `json:"entry_path,omitempty"`
+	URL         string `json:"url,omitempty"`
+	Src         string `json:"src"`
+	Mime        string `json:"mime"`
+	Size        int64  `json:"size,omitempty"`
+	Status      string `json:"status"`
+	Error       string `json:"error,omitempty"`
+	TargetBlock string `json:"target_block,omitempty"`
+	Filter      string `json:"filter,omitempty"`
+	Depth       int    `json:"depth,omitempty"`
 }
 
 type viewerBlock struct {
@@ -83,22 +89,25 @@ type viewerBlock struct {
 	// Written under Store.mu and v.mu; nil for workspace files and URLs.
 	external *uploadRoot
 
-	mu         sync.Mutex
-	closed     bool
-	generation uint64
-	sourceKind string
-	kind       string
-	reqPath    string
-	entryPath  string
-	targetURL  string
-	mime       string
-	title      string
-	size       int64
-	modNano    int64
-	watch      bool
-	treeMode   bool
-	status     string
-	errMsg     string
+	mu          sync.Mutex
+	closed      bool
+	generation  uint64
+	sourceKind  string
+	kind        string
+	reqPath     string
+	entryPath   string
+	targetURL   string
+	mime        string
+	title       string
+	size        int64
+	modNano     int64
+	watch       bool
+	treeMode    bool
+	targetBlock string
+	filter      string
+	depth       int
+	status      string
+	errMsg      string
 }
 
 func newViewerToken() string {
@@ -259,6 +268,13 @@ func (v *viewerBlock) configure(opts viewerOptions, sandboxCaller bool, policy V
 		v.treeMode = *opts.Tree
 	} else {
 		v.treeMode = false
+	}
+	v.targetBlock = clampControlString(opts.TargetBlock, 128)
+	v.filter = clampControlString(opts.Filter, 256)
+	if opts.Depth != nil {
+		v.depth = max(0, min(6, *opts.Depth))
+	} else {
+		v.depth = 0
 	}
 	if hasURL {
 		parsed, err := validateViewerURL(strings.TrimSpace(opts.URL), sandboxCaller, policy)
@@ -511,18 +527,21 @@ func (v *viewerBlock) metadataSummary(root *uploadRoot) *browserViewerMetadata {
 		}
 	}
 	return &browserViewerMetadata{
-		Generation: v.generation,
-		Kind:       v.kind,
-		SourceKind: v.sourceKind,
-		Title:      v.title,
-		Path:       reportPath,
-		EntryPath:  v.entryPath,
-		URL:        v.targetURL,
-		Src:        src,
-		Mime:       v.mime,
-		Size:       v.size,
-		Status:     v.status,
-		Error:      v.errMsg,
+		Generation:  v.generation,
+		Kind:        v.kind,
+		SourceKind:  v.sourceKind,
+		Title:       v.title,
+		Path:        reportPath,
+		EntryPath:   v.entryPath,
+		URL:         v.targetURL,
+		Src:         src,
+		Mime:        v.mime,
+		Size:        v.size,
+		Status:      v.status,
+		Error:       v.errMsg,
+		TargetBlock: v.targetBlock,
+		Filter:      v.filter,
+		Depth:       v.depth,
 	}
 }
 
@@ -840,7 +859,10 @@ func (s *Store) ServeViewerContent(w http.ResponseWriter, r *http.Request) {
 
 	if info.IsDir() {
 		if r.URL.Query().Get("tree") == "1" {
-			serveDirectoryTreeJSON(w, r, root, relPath)
+			v.mu.Lock()
+			isExternal := v.external != nil
+			v.mu.Unlock()
+			serveDirectoryTreeJSON(w, r, !isExternal && !s.sandbox.Host(), root, relPath)
 			return
 		}
 		if !trailingSlash {
@@ -932,7 +954,21 @@ func (s *Store) ServeViewerContent(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, path.Base(relPath), info.ModTime(), f)
 }
 
-func serveDirectoryTreeJSON(w http.ResponseWriter, r *http.Request, root *uploadRoot, baseRel string) {
+func clampControlString(value string, maxRunes int) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(value))
+	runes := []rune(cleaned)
+	if len(runes) > maxRunes {
+		runes = runes[:maxRunes]
+	}
+	return string(runes)
+}
+
+func serveDirectoryTreeJSON(w http.ResponseWriter, r *http.Request, hideSandboxDotDirs bool, root *uploadRoot, baseRel string) {
 	rawSub := strings.TrimSpace(r.URL.Query().Get("sub"))
 	rawSub = strings.TrimSuffix(strings.TrimPrefix(rawSub, "/"), "/")
 	cleanSub := ""
@@ -1005,6 +1041,9 @@ func serveDirectoryTreeJSON(w http.ResponseWriter, r *http.Request, root *upload
 		if name == "" || strings.ContainsRune(name, '\n') || strings.ContainsRune(name, 0) {
 			continue
 		}
+		if hideSandboxDotDirs && targetRel == "." && (name == ".home" || name == ".tmp") {
+			continue
+		}
 		if entry.IsDir() {
 			dirPath := prefix + name + "/"
 			paths = append(paths, dirPath)
@@ -1054,11 +1093,14 @@ func viewerCreatorDescriptor(hostID string) fields {
 			"options_schema": fields{
 				"type": "object",
 				"properties": fields{
-					"path":  fields{"type": "string", "description": "Workspace-relative or workspace-confined path to a file or directory."},
-					"url":   fields{"type": "string", "description": "HTTP or HTTPS URL to frame when permitted by the server's viewer policy."},
-					"title": fields{"type": "string", "description": "Optional display title for the viewer pane."},
-					"watch": fields{"type": "boolean", "description": "Reload automatically when the underlying workspace file changes. Defaults to true."},
-					"tree":  fields{"type": "boolean", "description": "Open a directory as an interactive file tree even when index.html is present."},
+					"path":         fields{"type": "string", "description": "Workspace-relative or workspace-confined path to a file or directory."},
+					"url":          fields{"type": "string", "description": "HTTP or HTTPS URL to frame when permitted by the server's viewer policy."},
+					"title":        fields{"type": "string", "description": "Optional display title for the viewer pane."},
+					"watch":        fields{"type": "boolean", "description": "Reload automatically when the underlying workspace file changes. Defaults to true."},
+					"tree":         fields{"type": "boolean", "description": "Open a directory as an interactive file tree even when index.html is present."},
+					"target_block": fields{"type": "string", "description": "Optional target viewer block ID (or 'auto', 'split', 'tab') opened when a file is clicked in a file tree."},
+					"filter":       fields{"type": "string", "description": "Optional initial filter query for a directory file tree."},
+					"depth":        fields{"type": "integer", "minimum": 0, "maximum": 6, "description": "Optional initial folder expansion depth for a directory file tree."},
 				},
 				"additionalProperties": false,
 			},
@@ -1088,11 +1130,14 @@ func viewerAPI() fields {
 				"input_schema": fields{
 					"type": "object",
 					"properties": fields{
-						"path":  fields{"type": "string"},
-						"url":   fields{"type": "string"},
-						"title": fields{"type": "string"},
-						"watch": fields{"type": "boolean"},
-						"tree":  fields{"type": "boolean"},
+						"path":         fields{"type": "string"},
+						"url":          fields{"type": "string"},
+						"title":        fields{"type": "string"},
+						"watch":        fields{"type": "boolean"},
+						"tree":         fields{"type": "boolean"},
+						"target_block": fields{"type": "string"},
+						"filter":       fields{"type": "string"},
+						"depth":        fields{"type": "integer", "minimum": 0, "maximum": 6},
 					},
 					"additionalProperties": false,
 				},
@@ -1128,17 +1173,20 @@ func viewerAPI() fields {
 				"output_schema": fields{
 					"type": "object",
 					"properties": fields{
-						"generation":  fields{"type": "integer"},
-						"kind":        fields{"type": "string"},
-						"source_kind": fields{"type": "string"},
-						"path":        fields{"type": "string"},
-						"entry_path":  fields{"type": "string"},
-						"url":         fields{"type": "string"},
-						"mime":        fields{"type": "string"},
-						"size":        fields{"type": "integer"},
-						"title":       fields{"type": "string"},
-						"status":      fields{"type": "string"},
-						"error":       fields{"type": "string"},
+						"generation":   fields{"type": "integer"},
+						"kind":         fields{"type": "string"},
+						"source_kind":  fields{"type": "string"},
+						"path":         fields{"type": "string"},
+						"entry_path":   fields{"type": "string"},
+						"url":          fields{"type": "string"},
+						"mime":         fields{"type": "string"},
+						"size":         fields{"type": "integer"},
+						"title":        fields{"type": "string"},
+						"status":       fields{"type": "string"},
+						"error":        fields{"type": "string"},
+						"target_block": fields{"type": "string"},
+						"filter":       fields{"type": "string"},
+						"depth":        fields{"type": "integer"},
 					},
 					"required": []string{"generation", "kind", "source_kind", "mime", "title", "status"},
 				},
@@ -1264,6 +1312,15 @@ func (s *Store) viewerMethodCall(sessionID, blockID, method string, rawArgs json
 		}
 		if meta.Error != "" {
 			res["error"] = meta.Error
+		}
+		if meta.TargetBlock != "" {
+			res["target_block"] = meta.TargetBlock
+		}
+		if meta.Filter != "" {
+			res["filter"] = meta.Filter
+		}
+		if meta.Depth > 0 {
+			res["depth"] = meta.Depth
 		}
 		return res, nil
 

@@ -26,7 +26,7 @@ const (
 
 func isClientSubcommand(arg string) bool {
 	switch arg {
-	case "view", "reload", "blocks", "skill", "vendor":
+	case "view", "files", "tree", "reload", "blocks", "skill", "vendor":
 		return true
 	}
 	return false
@@ -43,7 +43,9 @@ func runClientCommand(args []string) error {
 	case "vendor":
 		return runVendorCommand(args[1:])
 	case "view":
-		return runViewCommand(args[1:])
+		return runViewOrFilesCommand(args[1:], false)
+	case "files", "tree":
+		return runViewOrFilesCommand(args[1:], true)
 	case "reload":
 		return runReloadCommand(args[1:])
 	case "blocks":
@@ -264,52 +266,78 @@ func normalizeCLIArgs(args []string, boolFlags map[string]bool) ([]string, []str
 	return flags, pos
 }
 
-func runViewCommand(rawArgs []string) error {
+func runViewOrFilesCommand(rawArgs []string, filesSubcommand bool) error {
 	// Support `--tab` with or without a tab name by rewriting bare `--tab` before flag parsing.
 	rewritten := make([]string, 0, len(rawArgs))
 	for i := 0; i < len(rawArgs); i++ {
 		if rawArgs[i] == "--tab" && (i+1 >= len(rawArgs) || strings.HasPrefix(rawArgs[i+1], "-")) {
-			rewritten = append(rewritten, "--tab=Viewer")
+			defaultTab := "Viewer"
+			if filesSubcommand {
+				defaultTab = "Files"
+			}
+			rewritten = append(rewritten, "--tab="+defaultTab)
 			continue
 		}
 		rewritten = append(rewritten, rawArgs[i])
 	}
 	flagArgs, pos := normalizeCLIArgs(rewritten, map[string]bool{
-		"reuse": true, "no-focus": true, "no-watch": true, "json": true, "h": true, "help": true,
+		"reuse": true, "tree": true, "no-focus": true, "no-watch": true, "json": true, "h": true, "help": true,
 	})
-	fs := flag.NewFlagSet("rexweb view", flag.ContinueOnError)
+	defaultRatio := 50.0
+	if filesSubcommand {
+		defaultRatio = 28.0
+	}
+	cmdName := "rexweb view"
+	usageMsg := "usage: rexweb view <path-or-url> [--split right|left|above|below] [--ratio PCT] [--tab [NAME]] [-b BLOCK] [--reuse] [--tree] [--target BLOCK|split|tab] [--filter QUERY] [--depth N] [--label TEXT] [--no-focus] [--no-watch] [--json]"
+	if filesSubcommand {
+		cmdName = "rexweb files"
+		usageMsg = "usage: rexweb files [dir] [--target BLOCK|split|tab] [--filter QUERY] [--depth N] [--split left|right|above|below] [--ratio PCT] [--tab [NAME]] [-b BLOCK] [--reuse] [--label TEXT] [--no-focus] [--no-watch] [--json]"
+	}
+	fs := flag.NewFlagSet(cmdName, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var (
-		server   = fs.String("S", "", "Rex control endpoint")
-		session  = fs.String("s", "", "target session ID")
-		block    = fs.String("b", "", "anchor or viewer block ID")
-		blockAlt = fs.String("block", "", "anchor or viewer block ID")
-		splitDir = fs.String("split", "", "split direction: right, left, above, or below")
-		ratioPct = fs.Float64("ratio", 50, "new pane split percentage (1..99)")
-		tabName  = fs.String("tab", "", "open in a new tab with optional name")
-		labelTxt = fs.String("label", "", "pane label")
-		titleTxt = fs.String("title", "", "viewer title")
-		reuse    = fs.Bool("reuse", false, "reuse an existing viewer pane in the active tab")
-		noFocus  = fs.Bool("no-focus", false, "keep current focus")
-		noWatch  = fs.Bool("no-watch", false, "disable automatic file reload")
-		asTree   = fs.Bool("tree", false, "open directory as interactive file tree")
-		asJSON   = fs.Bool("json", false, "print JSON result")
-		showHelp = fs.Bool("help", false, "show help")
-		shortH   = fs.Bool("h", false, "show help")
+		server      = fs.String("S", "", "Rex control endpoint")
+		session     = fs.String("s", "", "target session ID")
+		block       = fs.String("b", "", "anchor or viewer block ID")
+		blockAlt    = fs.String("block", "", "anchor or viewer block ID")
+		splitDir    = fs.String("split", "", "split direction: right, left, above, or below")
+		ratioPct    = fs.Float64("ratio", defaultRatio, "new pane split percentage (1..99)")
+		tabName     = fs.String("tab", "", "open in a new tab with optional name")
+		labelTxt    = fs.String("label", "", "pane label")
+		titleTxt    = fs.String("title", "", "viewer title")
+		targetView  = fs.String("target", "", "target viewer block ID/label or split|tab for file clicks")
+		targetShort = fs.String("t", "", "target viewer block ID/label or split|tab for file clicks")
+		filterQuery = fs.String("filter", "", "initial file tree filter query")
+		filterShort = fs.String("q", "", "initial file tree filter query")
+		expandDepth = fs.Int("depth", 0, "initial folder expansion depth (0..6)")
+		reuse       = fs.Bool("reuse", false, "reuse an existing viewer pane in the active tab")
+		noFocus     = fs.Bool("no-focus", false, "keep current focus")
+		noWatch     = fs.Bool("no-watch", false, "disable automatic file reload")
+		asTree      = fs.Bool("tree", filesSubcommand, "open directory as interactive file tree")
+		asJSON      = fs.Bool("json", false, "print JSON result")
+		showHelp    = fs.Bool("help", false, "show help")
+		shortH      = fs.Bool("h", false, "show help")
 	)
-	if err := fs.Parse(flagArgs); err != nil || *showHelp || *shortH || len(pos) != 1 {
+	validPos := len(pos) == 1 || (filesSubcommand && len(pos) == 0)
+	if err := fs.Parse(flagArgs); err != nil || *showHelp || *shortH || !validPos {
 		if *showHelp || *shortH {
-			fmt.Fprintln(os.Stdout, "Usage: rexweb view <path-or-url> [--split right|left|above|below] [--ratio PCT] [--tab [NAME]] [-b BLOCK] [--reuse] [--tree] [--label TEXT] [--no-focus] [--no-watch] [--json]")
+			fmt.Fprintln(os.Stdout, "U"+usageMsg[1:])
 			return nil
 		}
-		return errors.New("usage: rexweb view <path-or-url> [--split right|left|above|below] [--ratio PCT] [--tab [NAME]] [-b BLOCK] [--reuse] [--tree] [--label TEXT] [--no-focus] [--no-watch] [--json]")
+		return errors.New(usageMsg)
 	}
-	target := pos[0]
+	// Default `rexweb files` with no positional argument to the invoking shell's
+	// current working directory rather than the server's workspace root.
+	target := "."
+	if len(pos) == 1 {
+		target = pos[0]
+	}
 	targetBlock := *block
 	if targetBlock == "" {
 		targetBlock = *blockAlt
 	}
-	isURL := strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://")
+	wantTree := filesSubcommand || *asTree
+	isURL := !filesSubcommand && (strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://"))
 	resolvedPath := ""
 	if !isURL {
 		abs, err := filepath.Abs(target)
@@ -320,7 +348,7 @@ func runViewCommand(rawArgs []string) error {
 	}
 	watch := !*noWatch
 	opts := map[string]any{"watch": watch}
-	if *asTree {
+	if wantTree {
 		opts["tree"] = true
 	}
 	if isURL {
@@ -333,6 +361,16 @@ func runViewCommand(rawArgs []string) error {
 	} else if *labelTxt != "" {
 		opts["title"] = *labelTxt
 	}
+	filterVal := strings.TrimSpace(*filterQuery)
+	if filterVal == "" {
+		filterVal = strings.TrimSpace(*filterShort)
+	}
+	if filterVal != "" {
+		opts["filter"] = filterVal
+	}
+	if *expandDepth > 0 {
+		opts["depth"] = *expandDepth
+	}
 
 	conn, err := dialRexControl(*server)
 	if err != nil {
@@ -344,7 +382,7 @@ func runViewCommand(rawArgs []string) error {
 		return err
 	}
 
-	// Inspect current blocks to detect in-place viewer updates or --reuse.
+	// Inspect current blocks to detect in-place viewer updates, --target, or --reuse.
 	blocksRaw, err := conn.call("session.list_blocks", map[string]any{"session_id": sessionID})
 	if err != nil {
 		return err
@@ -359,8 +397,28 @@ func runViewCommand(rawArgs []string) error {
 	}
 	_ = json.Unmarshal(blocksRaw, &listed)
 
+	chosenTarget := strings.TrimSpace(*targetView)
+	if chosenTarget == "" {
+		chosenTarget = strings.TrimSpace(*targetShort)
+	}
+	if chosenTarget != "" {
+		lower := strings.ToLower(chosenTarget)
+		if lower == "auto" || lower == "split" || lower == "tab" {
+			opts["target_block"] = lower
+		} else {
+			resolvedTargetID := chosenTarget
+			for _, b := range listed.Blocks {
+				if b.Creator == viewerCreatorName && (b.BlockID == chosenTarget || strings.HasSuffix(b.BlockID, chosenTarget) || strings.EqualFold(b.Label, chosenTarget)) {
+					resolvedTargetID = b.BlockID
+					break
+				}
+			}
+			opts["target_block"] = resolvedTargetID
+		}
+	}
+
 	updateViewerID := ""
-	if targetBlock != "" {
+	if targetBlock != "" && *splitDir == "" && *tabName == "" {
 		for _, b := range listed.Blocks {
 			if (b.BlockID == targetBlock || strings.HasSuffix(b.BlockID, targetBlock) || strings.EqualFold(b.Label, targetBlock)) && b.Creator == viewerCreatorName {
 				updateViewerID = b.BlockID
@@ -374,11 +432,38 @@ func runViewCommand(rawArgs []string) error {
 				Active string `json:"active_window_id"`
 			}
 			_ = json.Unmarshal(viewRaw, &v)
+			fallbackID := ""
 			for _, b := range listed.Blocks {
-				if b.Creator == viewerCreatorName && (v.Active == "" || b.Window == v.Active) {
+				if b.Creator != viewerCreatorName || (v.Active != "" && b.Window != v.Active) {
+					continue
+				}
+				stateRaw, sErr := conn.call("block.method", map[string]any{
+					"session_id": sessionID,
+					"block_id":   b.BlockID,
+					"method":     "state",
+					"args":       map[string]any{},
+				})
+				var st struct {
+					Kind string `json:"kind"`
+				}
+				if sErr == nil {
+					_ = json.Unmarshal(stateRaw, &st)
+				}
+				if wantTree {
+					if st.Kind == "directory" {
+						updateViewerID = b.BlockID
+						break
+					}
+					if fallbackID == "" {
+						fallbackID = b.BlockID
+					}
+				} else if st.Kind != "directory" {
 					updateViewerID = b.BlockID
 					break
 				}
+			}
+			if updateViewerID == "" && wantTree {
+				updateViewerID = fallbackID
 			}
 		}
 	}
@@ -428,7 +513,11 @@ func runViewCommand(rawArgs []string) error {
 
 	dirName := *splitDir
 	if dirName == "" {
-		dirName = "right"
+		if filesSubcommand {
+			dirName = "left"
+		} else {
+			dirName = "right"
+		}
 	}
 	direction, side := "horizontal", "after"
 	switch dirName {

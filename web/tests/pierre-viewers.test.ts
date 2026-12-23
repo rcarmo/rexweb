@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import {
   ensureHighlightsReady,
   joinDirectoryViewerPath,
+  parentDirectoryViewerPath,
   renderMarkdownHtml,
   resolveRelativeWorkspacePath,
 } from "../src/pierre-viewers";
@@ -81,6 +82,13 @@ describe("Markdown (Words + Pele Mermaid + Pierre Highlights) & Tree paths", () 
     expect(joinDirectoryViewerPath("/var/log", "nginx/access.log")).toBe(
       "/var/log/nginx/access.log",
     );
+
+    expect(parentDirectoryViewerPath(".")).toBeNull();
+    expect(parentDirectoryViewerPath("/")).toBeNull();
+    expect(parentDirectoryViewerPath("docs")).toBe(".");
+    expect(parentDirectoryViewerPath("docs/api")).toBe("docs");
+    expect(parentDirectoryViewerPath("/home/me/pi-roam")).toBe("/home/me");
+    expect(parentDirectoryViewerPath("/var")).toBe("/");
 
     expect(resolveRelativeWorkspacePath("docs/guide.md", "./intro.md")).toBe(
       "docs/intro.md",

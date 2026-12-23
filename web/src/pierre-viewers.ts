@@ -42,7 +42,13 @@ export interface ViewerBlockBridge {
     mode: ViewerOpenMode,
     explicitTargetBlockId?: string,
   ): void;
-  openInCurrentBlock?(targetPath: string): void;
+  openInCurrentBlock?(targetPath: string, tree?: boolean): void;
+}
+
+export interface FileTreeViewerOptions {
+  targetBlock?: string;
+  filter?: string;
+  depth?: number;
 }
 
 const MAX_MARKDOWN_BYTES = 16 * 1024 * 1024;
@@ -470,8 +476,22 @@ export function joinDirectoryViewerPath(
   const trimmedBase = baseDir.trim();
   if (!trimmedBase || trimmedBase === ".") return cleanItem || ".";
   const cleanBase = trimmedBase.replace(/\/+$/, "");
+  if (!cleanBase) return cleanItem ? `/${cleanItem}` : "/";
   if (!cleanItem) return cleanBase;
   return `${cleanBase}/${cleanItem}`;
+}
+
+export function parentDirectoryViewerPath(baseDir: string): string | null {
+  const trimmed = baseDir.trim();
+  if (!trimmed || trimmed === "." || trimmed === "/") return null;
+  const clean = trimmed.replace(/\/+$/, "");
+  if (!clean) return null;
+  const isAbs = clean.startsWith("/");
+  const parts = clean.split("/").filter(Boolean);
+  if (parts.length === 0) return null;
+  parts.pop();
+  if (isAbs) return parts.length === 0 ? "/" : "/" + parts.join("/");
+  return parts.length === 0 ? "." : parts.join("/");
 }
 
 export function mountFileTreeViewer(
@@ -480,12 +500,47 @@ export function mountFileTreeViewer(
   baseDir: string,
   onSummary: (summary: string) => void,
   bridge: ViewerBlockBridge,
+  options?: FileTreeViewerOptions,
 ): ViewerStageHandle {
   let disposed = false;
   const abortController = new AbortController();
 
   const stage = document.createElement("div");
   stage.className = "viewer-stage -tree";
+
+  const pathBar = document.createElement("form");
+  pathBar.className = "pierre-tree-pathbar";
+
+  const upBtn = document.createElement("button");
+  upBtn.type = "button";
+  upBtn.className = "pierre-tree-up";
+  const parentPath = parentDirectoryViewerPath(baseDir);
+  upBtn.disabled = !parentPath || !bridge.openInCurrentBlock;
+  upBtn.title = parentPath ? `Up to ${parentPath}` : "At root directory";
+  upBtn.setAttribute("aria-label", "Parent directory");
+  upBtn.innerHTML =
+    '<svg class="icon" aria-hidden="true"><use href="#icon-up"></use></svg>';
+  upBtn.addEventListener("click", () => {
+    if (parentPath && bridge.openInCurrentBlock) {
+      bridge.openInCurrentBlock(parentPath, true);
+    }
+  });
+
+  const pathInput = document.createElement("input");
+  pathInput.type = "text";
+  pathInput.className = "pierre-tree-path";
+  pathInput.value = baseDir || ".";
+  pathInput.spellcheck = false;
+  pathInput.autocomplete = "off";
+  pathInput.placeholder = "Directory path…";
+  pathInput.setAttribute("aria-label", "Directory path");
+
+  pathBar.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const nextDir = pathInput.value.trim() || ".";
+    bridge.openInCurrentBlock?.(nextDir, true);
+  });
+  pathBar.append(upBtn, pathInput);
 
   const toolbar = document.createElement("div");
   toolbar.className = "pierre-tree-toolbar";
@@ -495,14 +550,38 @@ export function mountFileTreeViewer(
   searchInput.className = "pierre-tree-search";
   searchInput.placeholder = "Filter files…";
   searchInput.setAttribute("aria-label", "Filter files");
+  if (options?.filter) {
+    searchInput.value = options.filter;
+  }
 
   const targetSelect = document.createElement("select");
   targetSelect.className = "pierre-tree-target";
   targetSelect.setAttribute("aria-label", "Target viewer pane");
   targetSelect.title = "Choose where clicked files open";
 
+  let userChangedTarget = false;
+  targetSelect.addEventListener("change", () => {
+    userChangedTarget = true;
+  });
+
+  const resolveConfiguredTargetValue = (
+    candidates: ViewerTargetBlock[],
+    configured: string | undefined,
+  ): string | undefined => {
+    const raw = configured?.trim();
+    if (!raw) return undefined;
+    const lower = raw.toLowerCase();
+    if (lower === "auto" || lower === "split" || lower === "tab") return lower;
+    const matched = candidates.find(
+      (c) =>
+        c.id === raw || c.id.endsWith(raw) || c.label.toLowerCase() === lower,
+    );
+    if (matched) return `block:${matched.id}`;
+    return undefined;
+  };
+
   const syncTargetOptions = () => {
-    const prev = targetSelect.value || "auto";
+    const prev = targetSelect.value;
     const candidates = bridge.getTargetCandidates();
     targetSelect.replaceChildren();
 
@@ -529,8 +608,12 @@ export function mountFileTreeViewer(
     tabOpt.textContent = "Always open in new tab";
     targetSelect.append(splitOpt, tabOpt);
 
-    if (Array.from(targetSelect.options).some((o) => o.value === prev)) {
-      targetSelect.value = prev;
+    const configuredVal = !userChangedTarget
+      ? resolveConfiguredTargetValue(candidates, options?.targetBlock)
+      : undefined;
+    const desired = configuredVal || prev || "auto";
+    if (Array.from(targetSelect.options).some((o) => o.value === desired)) {
+      targetSelect.value = desired;
     } else {
       targetSelect.value = "auto";
     }
@@ -546,7 +629,7 @@ export function mountFileTreeViewer(
   statusEl.textContent = "Loading directory…";
   treeBody.append(statusEl);
 
-  stage.append(toolbar, treeBody);
+  stage.append(pathBar, toolbar, treeBody);
   container.append(stage);
 
   let tree: FileTree | undefined;
@@ -647,6 +730,21 @@ export function mountFileTreeViewer(
                 });
                 menu.append(btn);
               };
+              if (item.kind === "directory" && bridge.openInCurrentBlock) {
+                const browseBtn = document.createElement("button");
+                browseBtn.type = "button";
+                browseBtn.className = "pierre-tree-menu-item";
+                browseBtn.textContent = "Browse folder here";
+                browseBtn.addEventListener("click", (ev) => {
+                  ev.stopPropagation();
+                  ctx.close();
+                  bridge.openInCurrentBlock?.(
+                    joinDirectoryViewerPath(baseDir, item.path),
+                    true,
+                  );
+                });
+                menu.append(browseBtn);
+              }
               addAction("Open in target pane", "auto");
               addAction("Open in new split pane", "split");
               addAction("Open in new tab", "tab");
@@ -705,6 +803,50 @@ export function mountFileTreeViewer(
 
       tree.render({ containerWrapper: treeBody });
       applyTreeTheme();
+
+      const expandToDepth = async (
+        dirs: readonly string[],
+        remaining: number,
+      ) => {
+        if (remaining <= 0 || disposed || !tree) return;
+        for (const dirPath of dirs) {
+          if (disposed || !tree) return;
+          const handle = tree.getItem(dirPath);
+          if (handle && "expand" in handle && !handle.isExpanded()) {
+            handle.expand();
+          }
+        }
+        if (remaining <= 1) return;
+        for (let attempt = 0; attempt < 40 && !disposed && tree; attempt++) {
+          const loading = dirs.some(
+            (d) => tree?.getDirectoryLoadState(d) === "loading",
+          );
+          if (!loading) break;
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        if (disposed || !tree) return;
+        const rows = tree.getVisibleRows(
+          0,
+          Math.max(0, tree.getVisibleCount() - 1),
+        );
+        const nextDirs = rows
+          .filter((r) => r.kind === "directory" && !r.isExpanded)
+          .map((r) => r.path);
+        if (nextDirs.length > 0) {
+          await expandToDepth(nextDirs, remaining - 1);
+        }
+      };
+
+      if (
+        options?.depth &&
+        options.depth > 0 &&
+        initial.unloaded_directories?.length
+      ) {
+        await expandToDepth(initial.unloaded_directories, options.depth);
+      }
+      if (options?.filter?.trim()) {
+        tree.setSearch(options.filter.trim());
+      }
 
       searchInput.addEventListener("input", () => {
         const q = searchInput.value.trim();

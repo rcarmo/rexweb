@@ -79,7 +79,7 @@ export class WebViewer {
       this.zoomModeBtn.hidden = !isImage;
       if (isImage) this.syncZoomButton();
     }
-    const key = `${meta.generation}|${this.localBust}|${meta.status}|${meta.kind}|${meta.src}|${meta.error ?? ""}`;
+    const key = `${meta.generation}|${this.localBust}|${meta.status}|${meta.kind}|${meta.src}|${meta.error ?? ""}|${meta.target_block ?? ""}|${meta.filter ?? ""}|${meta.depth ?? 0}`;
     if (key !== this.lastKey) {
       this.lastKey = key;
       this.dimensionLabel = "";
@@ -251,6 +251,11 @@ export class WebViewer {
               meta.path ?? ".",
               onSummary,
               this.bridge ?? noopBridge,
+              {
+                targetBlock: meta.target_block,
+                filter: meta.filter,
+                depth: meta.depth,
+              },
             );
           } else {
             this.stageHandle = mod.mountCodeViewer(

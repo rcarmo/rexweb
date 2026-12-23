@@ -693,11 +693,12 @@ END-ISO-10303-21;
       await lanApp.stop(true);
     }
 
-    // 6c. Pierre File Browser (@pierre/trees) expands folders on demand and opens/reuses a sibling viewer block
-    // for Markdown (with Pele Mermaid SVG + Pierre syntax highlighting) and 3D STEP models.
+    // 6c. Agent-parameterized `rexweb files` starts at the shell's cwd (not workspace root),
+    // applies --filter and --target, shows kind-specific pane icons (#icon-folder-tree, #icon-markdown, #icon-cube),
+    // navigates up via Parent directory, and opens/reuses a sibling viewer block.
     await viewerPage.locator(".webterm-terminal").click();
     await viewerPage.keyboard.insertText(
-      "rexweb view . --tree --reuse --no-focus",
+      "(cd docs && rexweb files --reuse --target split --filter guide --no-focus)",
     );
     await viewerPage.keyboard.press("Enter");
     const treeBlockId = await viewerPage
@@ -706,60 +707,90 @@ END-ISO-10303-21;
       .getAttribute("data-block");
     assert(treeBlockId, "missing file browser block ID");
 
-    await viewerPage.waitForFunction(() => {
-      const host = document.querySelector(
+    await viewerPage.waitForFunction((tid) => {
+      const paneEl = document.querySelector(`[data-block="${tid}"]`);
+      const iconHref = paneEl
+        ?.querySelector(".pane-title svg.icon > use")
+        ?.getAttribute("href");
+      const pathInput =
+        paneEl?.querySelector<HTMLInputElement>(".pierre-tree-path");
+      const searchInput = paneEl?.querySelector<HTMLInputElement>(
+        ".pierre-tree-search",
+      );
+      const targetSelect = paneEl?.querySelector<HTMLSelectElement>(
+        ".pierre-tree-target",
+      );
+      const host = paneEl?.querySelector(
         ".viewer-stage.-tree file-tree-container",
       );
-      return !!host?.shadowRoot?.querySelector(
-        'button[data-type="item"][data-item-path="docs/"]',
+      return (
+        iconHref === "#icon-folder-tree" &&
+        pathInput?.value === "docs" &&
+        searchInput?.value === "guide" &&
+        targetSelect?.value === "split" &&
+        !!host?.shadowRoot?.querySelector(
+          'button[data-type="item"][data-item-path="guide.md"]',
+        )
       );
-    });
+    }, treeBlockId);
 
-    // Click docs/ folder inside shadow DOM to trigger loadOnExpand (?tree=1&sub=docs/).
+    // Click guide.md inside `docs` -> splits a sibling viewer block with #icon-markdown!
     await viewerPage.evaluate(() => {
       const host = document.querySelector(
         ".viewer-stage.-tree file-tree-container",
       )!;
       host
         .shadowRoot!.querySelector<HTMLButtonElement>(
-          'button[data-type="item"][data-item-path="docs/"]',
-        )!
-        .click();
-    });
-    await viewerPage.waitForFunction(() => {
-      const host = document.querySelector(
-        ".viewer-stage.-tree file-tree-container",
-      );
-      return !!host?.shadowRoot?.querySelector(
-        'button[data-type="item"][data-item-path="docs/guide.md"]',
-      );
-    });
-
-    // Click docs/guide.md in the file browser -> automatically splits a sibling viewer block!
-    await viewerPage.evaluate(() => {
-      const host = document.querySelector(
-        ".viewer-stage.-tree file-tree-container",
-      )!;
-      host
-        .shadowRoot!.querySelector<HTMLButtonElement>(
-          'button[data-type="item"][data-item-path="docs/guide.md"]',
+          'button[data-type="item"][data-item-path="guide.md"]',
         )!
         .click();
     });
 
-    await viewerPage.waitForFunction(() => {
-      const panes = document.querySelectorAll(".pane.-viewer");
+    await viewerPage.waitForFunction((tid) => {
+      const panes = Array.from(document.querySelectorAll(".pane.-viewer"));
       if (panes.length !== 2) return false;
-      const mdDoc = document.querySelector(".markdown-document");
+      const sibling = panes.find((p) => p.getAttribute("data-block") !== tid);
+      const sibIcon = sibling
+        ?.querySelector(".pane-title svg.icon > use")
+        ?.getAttribute("href");
+      const mdDoc = sibling?.querySelector(".markdown-document");
       const mermaidSvg = mdDoc?.querySelector('[data-markdown="mermaid"] svg');
       const codeSpan = mdDoc?.querySelector(
         '[data-markdown="code-block"] code [style]',
       );
       const img = mdDoc?.querySelector<HTMLImageElement>("img");
-      return !!mermaidSvg && !!codeSpan && !!img && img.naturalWidth === 32;
-    });
+      return (
+        sibIcon === "#icon-markdown" &&
+        !!mermaidSvg &&
+        !!codeSpan &&
+        !!img &&
+        img.naturalWidth === 32
+      );
+    }, treeBlockId);
 
-    // Click pin.step in the file browser -> reuses the existing sibling viewer block in place!
+    // Navigate up from `docs` -> `.` using the Parent directory button, switch target to auto,
+    // and click pin.step -> reuses the sibling viewer block and updates its icon to #icon-cube!
+    await viewerPage
+      .locator(`[data-block="${treeBlockId}"] .pierre-tree-up`)
+      .click();
+    await viewerPage.waitForFunction((tid) => {
+      const paneEl = document.querySelector(`[data-block="${tid}"]`);
+      const pathInput =
+        paneEl?.querySelector<HTMLInputElement>(".pierre-tree-path");
+      const host = paneEl?.querySelector(
+        ".viewer-stage.-tree file-tree-container",
+      );
+      return (
+        pathInput?.value === "." &&
+        !!host?.shadowRoot?.querySelector(
+          'button[data-type="item"][data-item-path="pin.step"]',
+        )
+      );
+    }, treeBlockId);
+
+    await viewerPage
+      .locator(`[data-block="${treeBlockId}"] .pierre-tree-target`)
+      .selectOption("auto");
     await viewerPage.evaluate(() => {
       const host = document.querySelector(
         ".viewer-stage.-tree file-tree-container",
@@ -770,15 +801,20 @@ END-ISO-10303-21;
         )!
         .click();
     });
-    await viewerPage.waitForFunction(() => {
-      const panes = document.querySelectorAll(".pane.-viewer");
-      const stage = document.querySelector<HTMLElement>(".viewer-stage.-stl");
+    await viewerPage.waitForFunction((tid) => {
+      const panes = Array.from(document.querySelectorAll(".pane.-viewer"));
+      const sibling = panes.find((p) => p.getAttribute("data-block") !== tid);
+      const sibIcon = sibling
+        ?.querySelector(".pane-title svg.icon > use")
+        ?.getAttribute("href");
+      const stage = sibling?.querySelector<HTMLElement>(".viewer-stage.-stl");
       return (
         panes.length === 2 &&
+        sibIcon === "#icon-cube" &&
         stage?.dataset.solids === "1" &&
         Number(stage.dataset.renderedFrames ?? "0") >= 1
       );
-    });
+    }, treeBlockId);
 
     // Close the sibling preview pane so only the original viewer block remains for step 7.
     const siblingCloseBtn = viewerPage.locator(

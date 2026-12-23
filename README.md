@@ -69,8 +69,8 @@ directory without `index.html`, clicking files to preview them in another pane)
 in a viewer pane (`io.github.rcarmo.rexweb.viewer.view`):
 
 ```sh
+rexweb files ./src --target "$preview_block" --depth 1
 rexweb view README.md
-rexweb view . --tree
 rexweb view report.html
 rexweb view assembly.step
 rexweb view part.stl

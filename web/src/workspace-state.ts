@@ -46,6 +46,9 @@ export interface ViewerMetadata {
   size?: number;
   status: string;
   error?: string;
+  target_block?: string;
+  filter?: string;
+  depth?: number;
 }
 export interface View extends Session {
   terminal_metadata: Record<string, TerminalMetadata>;
@@ -202,7 +205,11 @@ function validView(view: unknown, sessions: Set<string>): boolean {
           typeof meta.entry_path !== "string") ||
         (meta.url !== undefined && typeof meta.url !== "string") ||
         (meta.size !== undefined && !revision(meta.size)) ||
-        (meta.error !== undefined && typeof meta.error !== "string")
+        (meta.error !== undefined && typeof meta.error !== "string") ||
+        (meta.target_block !== undefined &&
+          typeof meta.target_block !== "string") ||
+        (meta.filter !== undefined && typeof meta.filter !== "string") ||
+        (meta.depth !== undefined && !revision(meta.depth))
       )
         return false;
     }

@@ -19,9 +19,14 @@ Inside a `rexweb` terminal, environment variables identify your session, pane an
 Use `rexweb view` to display any browser-renderable workspace file (HTML with relative CSS/JS/images, `.step`/`.stp`/`.iges`/`.igs` B-Rep CAD models, binary or ASCII `.stl` 3D meshes, PNG/JPEG/WebP/GIF/AVIF, SVG, MP4/WebM/Ogg video and audio, PDF, plain text, or a directory) in a pane:
 
 ```sh
+# Open a Pierre file browser at the current working directory (defaults to split left at 28%)
+rexweb files
+
+# Open a file browser at a specific directory, targeting a specific preview block, pre-expanded & filtered
+rexweb files ./crates/api --target "$preview_block" --depth 1 --filter ".rs" --label "API files" --no-focus
+
 # Split a viewer pane to the right of your terminal
 rexweb view README.md
-rexweb view . --tree
 rexweb view report.html
 
 # View a STEP/IGES CAD model or binary/ASCII 3D STL mesh directly
@@ -121,6 +126,7 @@ Run `rexweb vendor` (or `rexweb vendor --json`) to inspect the baked-in library 
 ## Inspect and manage blocks
 
 ```sh
+rexweb files [dir] [--target BLOCK|split|tab] [--filter QUERY] [--depth N]
 rexweb blocks
 rexweb blocks --json
 rexweb reload "$viewer_block"

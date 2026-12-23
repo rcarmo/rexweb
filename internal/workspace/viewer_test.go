@@ -194,9 +194,25 @@ func TestViewerBlockConfinementRangeAndRevocation(t *testing.T) {
 		}
 	}
 
-	// Tree mode forces directory kind even when index.html exists, and ?tree=1 paginates children without symlinks.
+	// Tree mode forces directory kind even when index.html exists, preserves agent parameters, and ?tree=1 paginates children without symlinks or sandbox dot-dirs.
+	if err := os.MkdirAll(filepath.Join(root, ".home"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".tmp"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	treeTrue := true
-	if _, err := s.mutate(action{Op: "open-viewer", Session: sessionID, Block: v.id, Path: "site", Tree: &treeTrue}); err != nil {
+	depthTwo := 2
+	if _, err := s.mutate(action{
+		Op:          "open-viewer",
+		Session:     sessionID,
+		Block:       v.id,
+		Path:        "site",
+		Tree:        &treeTrue,
+		TargetBlock: "split",
+		Filter:      "dot",
+		Depth:       &depthTwo,
+	}); err != nil {
 		t.Fatalf("open-viewer site with tree=true: %v", err)
 	}
 	s.mu.Lock()
@@ -204,8 +220,9 @@ func TestViewerBlockConfinementRangeAndRevocation(t *testing.T) {
 	s.mu.Unlock()
 	treeView := fields{}
 	addBrowserViewerMetadata(treeView, treeViewers, treeRoot)
-	if gotKind := treeView["viewer_metadata"].(map[string]*browserViewerMetadata)[v.id].Kind; gotKind != "directory" {
-		t.Fatalf("tree=true on directory with index.html: got kind=%q, want directory", gotKind)
+	gotTreeMeta := treeView["viewer_metadata"].(map[string]*browserViewerMetadata)[v.id]
+	if gotTreeMeta.Kind != "directory" || gotTreeMeta.TargetBlock != "split" || gotTreeMeta.Filter != "dot" || gotTreeMeta.Depth != 2 {
+		t.Fatalf("unexpected tree metadata: %+v", gotTreeMeta)
 	}
 
 	treeRec := httptest.NewRecorder()
@@ -223,8 +240,8 @@ func TestViewerBlockConfinementRangeAndRevocation(t *testing.T) {
 	if !slices.Contains(listing.Paths, "site/") || !slices.Contains(listing.Unloaded, "site/") || !slices.Contains(listing.Paths, "README.md") {
 		t.Fatalf("unexpected ?tree=1 listing: %+v", listing)
 	}
-	if slices.Contains(listing.Paths, "escape-link.txt") {
-		t.Fatalf("?tree=1 exposed symlink: %+v", listing.Paths)
+	if slices.Contains(listing.Paths, "escape-link.txt") || slices.Contains(listing.Paths, ".home/") || slices.Contains(listing.Paths, ".tmp/") {
+		t.Fatalf("?tree=1 exposed symlink or sandbox internal dir: %+v", listing.Paths)
 	}
 
 	subRec := httptest.NewRecorder()

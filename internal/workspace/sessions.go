@@ -251,6 +251,9 @@ type action struct {
 	Title          string  `json:"title"`
 	Watch          *bool   `json:"watch"`
 	Tree           *bool   `json:"tree"`
+	TargetBlock    string  `json:"target_block"`
+	Filter         string  `json:"filter"`
+	Depth          *int    `json:"depth"`
 	SandboxCaller  bool    `json:"-"`
 }
 
@@ -288,11 +291,14 @@ func (s *Store) startNewBlockLocked(item *session, a action) (string, string, er
 			return "", "", invalid("block flavor")
 		}
 		v, err := s.newViewerBlockLocked(item.ID, a.Label, viewerOptions{
-			Path:  a.Path,
-			URL:   a.URL,
-			Title: a.Title,
-			Watch: a.Watch,
-			Tree:  a.Tree,
+			Path:        a.Path,
+			URL:         a.URL,
+			Title:       a.Title,
+			Watch:       a.Watch,
+			Tree:        a.Tree,
+			TargetBlock: a.TargetBlock,
+			Filter:      a.Filter,
+			Depth:       a.Depth,
 		}, a.SandboxCaller)
 		if err != nil {
 			return "", "", err
@@ -347,6 +353,9 @@ func (s *Store) mutateLocked(a action) (fields, error) {
 			Title:         a.Title,
 			Watch:         a.Watch,
 			Tree:          a.Tree,
+			TargetBlock:   a.TargetBlock,
+			Filter:        a.Filter,
+			Depth:         a.Depth,
 			SandboxCaller: a.SandboxCaller,
 		})
 		if err != nil {
@@ -398,11 +407,14 @@ func (s *Store) mutateLocked(a action) (fields, error) {
 				return nil, err
 			}
 			if err := v.configure(viewerOptions{
-				Path:  a.Path,
-				URL:   a.URL,
-				Title: a.Title,
-				Watch: a.Watch,
-				Tree:  a.Tree,
+				Path:        a.Path,
+				URL:         a.URL,
+				Title:       a.Title,
+				Watch:       a.Watch,
+				Tree:        a.Tree,
+				TargetBlock: a.TargetBlock,
+				Filter:      a.Filter,
+				Depth:       a.Depth,
 			}, a.SandboxCaller, s.viewerPolicyLocked(), root); err != nil {
 				return nil, err
 			}
@@ -458,6 +470,9 @@ func (s *Store) mutateLocked(a action) (fields, error) {
 			Title:         a.Title,
 			Watch:         a.Watch,
 			Tree:          a.Tree,
+			TargetBlock:   a.TargetBlock,
+			Filter:        a.Filter,
+			Depth:         a.Depth,
 			SandboxCaller: a.SandboxCaller,
 		})
 	case "reload-viewer":

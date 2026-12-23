@@ -37,6 +37,9 @@ describe("viewer workspace state validation", () => {
               mime: "text/html; charset=utf-8",
               size: 512,
               status: "ready",
+              target_block: "split",
+              filter: ".ts",
+              depth: 2,
             },
           },
           windows: [
