@@ -1088,7 +1088,7 @@ func viewerCreatorDescriptor(hostID string) fields {
 	return fields{
 		"name":        rexViewerCreator,
 		"title":       "Viewer",
-		"description": "Display workspace HTML (with vendored three.js at ./_vendor/three/), Markdown with Mermaid diagrams, Pierre file trees, STL and STEP/IGES 3D models, images, SVG, video, audio, PDFs, or URLs.",
+		"description": "Display workspace HTML (with vendored three.js at ./_vendor/three/), Markdown with Mermaid diagrams, interactive file trees, STL and STEP/IGES 3D models, images, SVG, video, audio, PDFs, or URLs.",
 		"host_id":     hostID,
 		"flavors": []fields{{
 			"name":        "view",

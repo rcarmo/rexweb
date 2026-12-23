@@ -2007,7 +2007,7 @@ function openChooser(mode: typeof chooserMode) {
       : mode === "move-pane"
         ? "Select a destination tab or move to a new tab"
         : mode === "themes"
-          ? "Select a paired Kintsugi palette"
+          ? "Select a theme"
           : "↑ ↓ to navigate · enter to run";
   filter.placeholder =
     mode === "sessions"

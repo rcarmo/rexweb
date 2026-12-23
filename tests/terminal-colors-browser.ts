@@ -85,7 +85,7 @@ export async function checkTerminalColors(page: Page, origin: string) {
     assert.equal(
       await page.evaluate(() => document.documentElement.dataset.theme),
       "midnight",
-      "default dark Kintsugi theme was not applied",
+      "default dark theme was not applied",
     );
 
     const runQuery = async () => {
@@ -183,7 +183,7 @@ export async function checkTerminalColors(page: Page, origin: string) {
       "theme change did not reach terminal query replies",
     );
 
-    // Explicit Kintsugi palette selection (Monokai Pro ↔ Alucard complement)
+    // Explicit palette selection (Monokai Pro ↔ Alucard complement)
     // updates chrome + terminal + server OSC replies and persists across reload.
     await page.locator("#theme-switcher").click();
     await page
@@ -250,12 +250,12 @@ export async function checkTerminalColors(page: Page, origin: string) {
     assert.equal(
       themes.at(-1)?.background,
       "#f7f2de",
-      "reconnect did not resynchronise persisted Kintsugi theme colours",
+      "reconnect did not resynchronise persisted theme colours",
     );
     assert.equal(
       await page.evaluate(() => document.documentElement.dataset.theme),
       "alucard",
-      "persisted Kintsugi theme did not survive reload",
+      "persisted theme did not survive reload",
     );
 
     // Exercise a >8 MiB live burst (client write staging + live browser pacing),

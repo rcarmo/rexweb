@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0 — 2026-12-23
+
+- Add a WebGL2 B-Rep CAD viewer for `.step`/`.stp`/`.p21` and `.iges`/`.igs` models using vendored `stepwright` `0.1.0` WASM in a lazy Web Worker (`static/js/step-worker.js`), preserving smooth analytical surface normals and per-solid RGB `STYLED_ITEM` colours with orbit, pan, zoom, **Wire**, **Spin** and **Reset** controls.
+- Add in-process Markdown and source-code viewers (`static/js/pierre-viewers.js`, `static/js/highlights.wasm`). Markdown panes render GFM tables, TeX math, SVG Mermaid diagrams, syntax-highlighted code fences and workspace-relative images and links; text files up to 2 MiB open in a line-numbered syntax viewer.
+- Add an interactive directory browser and the `rexweb files [dir]` subcommand, which defaults to the invoking shell's working directory and accepts `--target` (`-t`), `--filter` (`-q`) and `--depth`. Clicking a file opens it in a sibling viewer pane (`⌘/Ctrl+Click` splits a new pane, `Alt+Click` re-roots into a subfolder, and clicking the directory pill edits the path inline), while `--reuse` preserves open file-tree blocks. Forward `tree`, `target_block`, `filter` and `depth` through `session.new_split` and `session.new_window`, and open a fresh directory descriptor for root `?tree=1` reads so repeated listings start at offset zero.
+- Add the **Gruvbox Dark** and **Gruvbox Light** theme pair, theme the file browser (including stroke-outlined row icons), Markdown prose, Mermaid diagrams, fenced code blocks and standalone syntax viewers from the active palette (`--syntax-*`, `--code-surface`, `--source-surface`, `--ansi-*`), and display kind-specific SVG icons in viewer headers, tabs and the command palette.
+- Refresh the 720p README walkthrough (`docs/rexweb-pane-layout-demo-720p.mp4` and `.gif`) for 0.7.0. The camera zooms into inline Kitty graphics, Mermaid, the STEP model, the file browser, highlighted code, theme changes, the Three.js scene and viewer handoff, over an original French-house score played on the SHRUB synth firmware, with its 909 drum kit and SOLINA string preset. `make demo-video` adds the score when `fm1-live` and a local SHRUB build with factory presets are installed (`FM1_EMU` and `SHRUB_PRESETS_FWSC`). Otherwise it records silently.
+
 ## 0.6.4 — 2026-12-23
 
 - Set `allow="local-network-access"` on admitted cross-origin URL viewer `<iframe>` elements so Chromium can delegate Local Network Access permission when framing self-hosted LAN or loopback web applications. Workspace HTML and same-origin URL viewers keep their opaque-origin sandbox without local-network delegation.
@@ -48,7 +56,7 @@
 - Fix terminal copy and paste for mouse selection, keyboard shortcuts and OSC 52, including Pi-like full-screen apps. Plain `Ctrl+C` clears a copied selection before a later press sends an interrupt.
 - Restore complete alternate-screen redraws when returning to a tab or reconnecting without changing retained-stream offsets. Hidden cursors and large continuously repainting TUIs recover their expected state.
 - Add pane-to-tab moves from pane headers and the command palette, including promotion to a new tab and custom tab names.
-- Limit theme selection to six paired dark/light Kintsugi palettes. Terminal ANSI colours and workspace buttons, splitters, drop previews and mobile controls now use the same selected pair.
+- Limit theme selection to six paired dark/light palettes. Terminal ANSI colours and workspace buttons, splitters, drop previews and mobile controls now use the same selected pair.
 - Fix touch dragging of the shared mobile keyboard helper. A dedicated grip moves immediately; the full bar supports threshold dragging from buttons; and its position tracks the visible viewport during Safari keyboard panning. Automated browser coverage uses Chromium, WebKit and Firefox; physical iPhone validation remains separate.
 - Standardise repository checks on Bun 1.5 with native `bun fmt`, `bun lint` and `bun check` commands.
 

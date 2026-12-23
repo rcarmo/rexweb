@@ -1,6 +1,6 @@
 /**
- * Lazy-loaded Markdown + Mermaid (Pele) + Syntax Highlighting (@pierre/highlights)
- * and File Browser (@pierre/trees) viewers for rexweb viewer panes.
+ * Lazy-loaded Markdown, Mermaid, syntax-highlighting and file-browser
+ * viewers for rexweb viewer panes.
  */
 
 import {
@@ -85,14 +85,12 @@ export function ensureHighlightsReady(
 }
 
 /**
- * `@pierre/highlights` CSS-palette theme mapped directly onto Kintsugi's
- * `--syntax-*` and `--ansi-*` custom properties (adapted from
- * `rcarmo/kintsugi` `packages/syntax/src/theme.ts`), so Markdown code fences
- * and standalone source files recolour instantaneously across all 12 Kintsugi
- * themes without re-lexing.
+ * CSS-palette syntax theme mapped onto the active `--syntax-*` and `--ansi-*`
+ * custom properties, so Markdown code fences and standalone source files
+ * recolour instantaneously across all workspace themes without re-lexing.
  */
-export const KINTSUGI_SYNTAX_THEME: Theme = {
-  name: "kintsugi",
+export const WORKSPACE_SYNTAX_THEME: Theme = {
+  name: "workspace",
   appearance: "dark",
   style: {
     foreground: "foreground",
@@ -189,7 +187,7 @@ export function createPierreCodePlugin(): CodeHighlighterPlugin {
     const lang = language.trim().toLowerCase();
     if (!lang || !isSupportedLanguage(lang)) return null;
     const html = utf8Decoder.decode(
-      codeToHtml(code, { theme: KINTSUGI_SYNTAX_THEME, lang }),
+      codeToHtml(code, { theme: WORKSPACE_SYNTAX_THEME, lang }),
     );
     const start = html.indexOf("<code>");
     const end = html.lastIndexOf("</code>");
@@ -494,7 +492,7 @@ export function mountCodeViewer(
       codeEl.className = "pierre-code-body";
       if (isSupportedLanguage(lang)) {
         const html = utf8Decoder.decode(
-          codeToHtml(trimmedEnd, { theme: KINTSUGI_SYNTAX_THEME, lang }),
+          codeToHtml(trimmedEnd, { theme: WORKSPACE_SYNTAX_THEME, lang }),
         );
         const sIdx = html.indexOf("<code>");
         const eIdx = html.lastIndexOf("</code>");

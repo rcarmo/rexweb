@@ -2082,7 +2082,7 @@ class WebTerminal {
     ]);
   }
 
-  /** Get a named theme from the enforced Kintsugi palette set */
+  /** Get a named theme from the workspace palette set */
   static getTheme(name: string): ITheme | undefined {
     return getWorkspaceTheme(name)?.terminal;
   }

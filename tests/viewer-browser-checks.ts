@@ -225,7 +225,7 @@ END-ISO-10303-21;
       "",
       "```mermaid",
       "flowchart LR",
-      "  Tree[Pierre FileTree] --> Preview[Sibling Viewer]",
+      "  Tree[File Tree] --> Preview[Sibling Viewer]",
       "```",
       "",
     ].join("\n"),
@@ -861,9 +861,9 @@ END-ISO-10303-21;
       );
     }, treeBlockId);
 
-    // Verify full Kintsugi theme compliance across File Tree, Markdown + Pele Mermaid +
-    // fenced code syntax, and standalone Code viewer across multiple Kintsugi themes
-    // (`midnight`, `monokai-pro`, `cappuccino`, and `solarized-light`).
+    // Verify full theme compliance across File Tree, Markdown + Mermaid +
+    // fenced code syntax, and standalone Code viewer across multiple themes
+    // (`midnight`, `gruvbox-dark`, `monokai-pro`, `cappuccino`, and `solarized-light`).
     const themeAudit = await viewerPage.evaluate((tid) => {
       const setTheme = (themeId: string) => {
         const key = `rexweb:theme:${new URL(document.baseURI).pathname}`;
@@ -920,79 +920,86 @@ END-ISO-10303-21;
       };
       setTheme("midnight");
       const midnight = sample();
+      setTheme("gruvbox-dark");
+      const gruvboxDark = sample();
       setTheme("monokai-pro");
       const monokai = sample();
       setTheme("cappuccino");
       const cappuccino = sample();
       setTheme("solarized-light");
       const solarizedLight = sample();
-      return { midnight, monokai, cappuccino, solarizedLight };
+      return { midnight, gruvboxDark, monokai, cappuccino, solarizedLight };
     }, treeBlockId);
     assert.equal(themeAudit.midnight.folderFill, "none");
     assert.equal(themeAudit.midnight.stepFill, "none");
+    assert.equal(themeAudit.gruvboxDark.folderFill, "none");
     assert.equal(themeAudit.solarizedLight.folderFill, "none");
     assert.equal(themeAudit.solarizedLight.stepFill, "none");
     assert.notEqual(
       themeAudit.midnight.bg,
       themeAudit.solarizedLight.bg,
-      "file tree background did not update across Kintsugi themes",
+      "file tree background did not update across themes",
     );
     assert.notEqual(
       themeAudit.midnight.folderStroke,
       themeAudit.solarizedLight.folderStroke,
-      "folder outline stroke did not update across Kintsugi themes",
+      "folder outline stroke did not update across themes",
     );
     assert.notEqual(
       themeAudit.midnight.stepStroke,
       themeAudit.solarizedLight.stepStroke,
-      "CAD file outline stroke did not update across Kintsugi themes",
+      "CAD file outline stroke did not update across themes",
     );
     assert.notEqual(
       themeAudit.solarizedLight.folderStroke,
       themeAudit.solarizedLight.stepStroke,
-      "folder and CAD icons did not resolve distinct Kintsugi theme tokens",
+      "folder and CAD icons did not resolve distinct theme tokens",
     );
     // Markdown surface, code-block surface, Mermaid node fill, and syntax keyword colours
-    // must track EVERY Kintsugi theme (not merely binary dark vs light).
+    // must track EVERY theme (not merely binary dark vs light).
     assert.equal(
       new Set([
         themeAudit.midnight.mdBg,
+        themeAudit.gruvboxDark.mdBg,
         themeAudit.monokai.mdBg,
         themeAudit.cappuccino.mdBg,
         themeAudit.solarizedLight.mdBg,
       ]).size,
-      4,
-      "Markdown stage background did not follow all 4 Kintsugi themes",
+      5,
+      "Markdown stage background did not follow all 5 themes",
     );
     assert.equal(
       new Set([
         themeAudit.midnight.mdCodeBg,
+        themeAudit.gruvboxDark.mdCodeBg,
         themeAudit.monokai.mdCodeBg,
         themeAudit.cappuccino.mdCodeBg,
         themeAudit.solarizedLight.mdCodeBg,
       ]).size,
-      4,
-      "Markdown fenced code surface did not follow all 4 Kintsugi themes",
+      5,
+      "Markdown fenced code surface did not follow all 5 themes",
     );
     assert.equal(
       new Set([
         themeAudit.midnight.mdKeywordColor,
+        themeAudit.gruvboxDark.mdKeywordColor,
         themeAudit.monokai.mdKeywordColor,
         themeAudit.cappuccino.mdKeywordColor,
         themeAudit.solarizedLight.mdKeywordColor,
       ]).size,
-      4,
-      "Markdown fenced code syntax keywords did not follow all 4 Kintsugi themes",
+      5,
+      "Markdown fenced code syntax keywords did not follow all 5 themes",
     );
     assert.equal(
       new Set([
         themeAudit.midnight.mermaidFill,
+        themeAudit.gruvboxDark.mermaidFill,
         themeAudit.monokai.mermaidFill,
         themeAudit.cappuccino.mermaidFill,
         themeAudit.solarizedLight.mermaidFill,
       ]).size,
-      4,
-      "Pele Mermaid node surface fill did not follow all 4 Kintsugi themes",
+      5,
+      "Mermaid node surface fill did not follow all 5 themes",
     );
 
     const targetOptionTexts = await viewerPage.evaluate(
@@ -1014,7 +1021,7 @@ END-ISO-10303-21;
       .selectOption("auto");
 
     // Open a source code file (`site/assets/app.js`) into the sibling viewer and verify
-    // standalone `@pierre/highlights` syntax colours + surface follow Kintsugi themes.
+    // standalone syntax colours + surface follow the active theme.
     await viewerPage.locator(".webterm-terminal").click();
     await viewerPage.keyboard.insertText(
       "rexweb view site/assets/app.js --reuse --no-focus",
@@ -1057,29 +1064,33 @@ END-ISO-10303-21;
       };
       setTheme("midnight");
       const midnight = sample();
+      setTheme("gruvbox-dark");
+      const gruvboxDark = sample();
       setTheme("monokai-pro");
       const monokai = sample();
       setTheme("solarized-light");
       const solarized = sample();
-      return { midnight, monokai, solarized };
+      return { midnight, gruvboxDark, monokai, solarized };
     }, treeBlockId);
     assert.equal(
       new Set([
         codeThemeAudit.midnight.bg,
+        codeThemeAudit.gruvboxDark.bg,
         codeThemeAudit.monokai.bg,
         codeThemeAudit.solarized.bg,
       ]).size,
-      3,
-      "standalone code viewer surface did not follow Kintsugi themes",
+      4,
+      "standalone code viewer surface did not follow themes",
     );
     assert.equal(
       new Set([
         codeThemeAudit.midnight.kwColor,
+        codeThemeAudit.gruvboxDark.kwColor,
         codeThemeAudit.monokai.kwColor,
         codeThemeAudit.solarized.kwColor,
       ]).size,
-      3,
-      "standalone code viewer syntax keywords did not follow Kintsugi themes",
+      4,
+      "standalone code viewer syntax keywords did not follow themes",
     );
     await viewerPage.evaluate(() => {
       const host = document.querySelector(

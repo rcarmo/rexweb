@@ -7,7 +7,7 @@ the foreground, either directly or under systemd.
 [Download for Linux ARM64 or AMD64](https://github.com/rcarmo/rexweb/releases/latest).
 The single Go binary includes the web client and its assets.
 
-[![A walkthrough of zooming, swapping and moving panes between tabs while a shell keeps running, then opening a 3D model and a live-reloading Three.js page in viewer panes](docs/rexweb-pane-layout-demo-720p.gif)](docs/rexweb-pane-layout-demo-720p.mp4)
+[![A walkthrough of rexweb 0.7.0 showing a live Kitty-graphics shell, interactive file tree, Markdown with Mermaid and syntax highlighting, 3D STEP CAD model and theme switching, followed by zooming, swapping and dragging panes across tabs and browser handoff](docs/rexweb-pane-layout-demo-720p.gif)](docs/rexweb-pane-layout-demo-720p.mp4)
 
 The animation is a lower-frame-rate preview of the [720p MP4 walkthrough](docs/rexweb-pane-layout-demo-720p.mp4).
 
@@ -61,12 +61,13 @@ cannot disconnect a native Rex viewer.
 ## Viewer panes
 
 Open HTML pages (including relative CSS, scripts and images), Markdown documents
-(with Mermaid SVG diagrams via Pele, TeX math and Pierre syntax highlighting),
-`.step`/`.stp` and `.iges`/`.igs` B-Rep CAD models, binary or ASCII
-3D `.stl` meshes, PNG/JPEG/WebP/GIF/AVIF images, SVG diagrams, MP4/WebM/Ogg
-video and audio, PDFs, or an interactive Pierre file tree (`--tree` or any
-directory without `index.html`, clicking files to preview them in another pane)
-in a viewer pane (`io.github.rcarmo.rexweb.viewer.view`):
+(with Mermaid SVG diagrams, TeX math and syntax highlighting),
+`.step`/`.stp` and `.iges`/`.igs` B-Rep CAD models and binary or ASCII 3D `.stl`
+meshes (with orbit, pan, wheel zoom, **Wire**, **Spin** and **Reset**),
+PNG/JPEG/WebP/GIF/AVIF images, SVG diagrams, MP4/WebM/Ogg video and audio,
+PDFs, or an interactive file tree (`--tree` or any directory without
+`index.html`, clicking files to preview them in another pane) in a viewer pane
+(`io.github.rcarmo.rexweb.viewer.view`):
 
 ```sh
 rexweb files ./src --target "$preview_block" --depth 1
@@ -114,11 +115,12 @@ when Safari moves or resizes the visible area. Pinch zoom stays available.
 
 ## Themes
 
-The toolbar theme button and command palette enforce six dark/light pairs from
-`rcarmo/kintsugi`: GitHub Dark and GitHub Light (the automatic system default),
-Monokai Pro and Alucard, Solarized Dark and Solarized Light, Nord and Nord
-Light, Catppuccin Mocha and Catppuccin Latte, and Cappuccino and Crema. Theme
-changes update the workspace chrome, Ghostty renderer and server VT colour
+The toolbar theme button and command palette provide seven dark/light pairs:
+GitHub Dark and GitHub Light (the automatic system default), Monokai Pro and
+Alucard, Solarized Dark and Solarized Light, Nord and Nord Light, Catppuccin
+Mocha and Catppuccin Latte, Gruvbox Dark and Gruvbox Light, and Cappuccino and
+Crema. Theme changes update the workspace chrome, file-tree icons, Markdown and
+Mermaid diagrams, syntax-highlighted code, Ghostty renderer and server VT colour
 replies (`OSC 10`, `OSC 11`, `OSC 4`) without restarting shells.
 
 ## Optional rendering modes

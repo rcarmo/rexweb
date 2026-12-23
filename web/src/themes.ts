@@ -13,6 +13,8 @@ export type ThemeId =
   | "nord-light"
   | "catppuccin-mocha"
   | "catppuccin-latte"
+  | "gruvbox-dark"
+  | "gruvbox-light"
   | "cappuccino"
   | "crema";
 
@@ -84,8 +86,7 @@ export const DEFAULT_DARK_THEME: ThemeId = "midnight";
 export const DEFAULT_LIGHT_THEME: ThemeId = "github-light";
 
 /**
- * Curated paired dark/light palettes adapted directly from rcarmo/kintsugi
- * (design-system.css and kintsugiObservableTerminalTheme).
+ * Paired dark/light workspace and terminal colour palettes.
  */
 export const WORKSPACE_THEMES: readonly WorkspaceTheme[] = [
   {
@@ -750,6 +751,116 @@ export const WORKSPACE_THEMES: readonly WorkspaceTheme[] = [
       brightWhite: "#2b2018",
     },
   },
+  {
+    id: "gruvbox-dark",
+    label: "Gruvbox Dark",
+    appearance: "dark",
+    complement: "gruvbox-light",
+    chrome: "#1d2021",
+    surface: "#282828",
+    raised: "#32302f",
+    line: "#3c3836",
+    lineStrong: "#504945",
+    text: "#ebdbb2",
+    muted: "#928374",
+    accent: "#fe8019",
+    accentContrast: "#1d2021",
+    danger: "#fb4934",
+    syntax: {
+      keyword: "#fb4934",
+      string: "#b8bb26",
+      number: "#d3869b",
+      comment: "#928374",
+      function: "#fabd2f",
+      variable: "#83a598",
+      type: "#8ec07c",
+      literal: "#d3869b",
+      attribute: "#fe8019",
+      tag: "#8ec07c",
+      constant: "#d3869b",
+      punctuation: "#ebdbb2",
+      link: "#83a598",
+    },
+    terminal: {
+      background: "#282828",
+      foreground: "#ebdbb2",
+      cursor: "#fe8019",
+      cursorAccent: "#282828",
+      selectionBackground: "#504945",
+      selectionForeground: "#fbf1c7",
+      black: "#282828",
+      red: "#cc241d",
+      green: "#98971a",
+      yellow: "#d79921",
+      blue: "#458588",
+      magenta: "#b16286",
+      cyan: "#689d6a",
+      white: "#a89984",
+      brightBlack: "#928374",
+      brightRed: "#fb4934",
+      brightGreen: "#b8bb26",
+      brightYellow: "#fabd2f",
+      brightBlue: "#83a598",
+      brightMagenta: "#d3869b",
+      brightCyan: "#8ec07c",
+      brightWhite: "#ebdbb2",
+    },
+  },
+  {
+    id: "gruvbox-light",
+    label: "Gruvbox Light",
+    appearance: "light",
+    complement: "gruvbox-dark",
+    chrome: "#f2e5bc",
+    surface: "#fbf1c7",
+    raised: "#f9f5d7",
+    line: "#ebdbb2",
+    lineStrong: "#d5c4a1",
+    text: "#3c3836",
+    muted: "#7c6f64",
+    accent: "#af3a03",
+    accentContrast: "#fbf1c7",
+    danger: "#9d0006",
+    syntax: {
+      keyword: "#9d0006",
+      string: "#79740e",
+      number: "#8f3f71",
+      comment: "#928374",
+      function: "#b57614",
+      variable: "#076678",
+      type: "#427b58",
+      literal: "#8f3f71",
+      attribute: "#af3a03",
+      tag: "#427b58",
+      constant: "#8f3f71",
+      punctuation: "#3c3836",
+      link: "#076678",
+    },
+    terminal: {
+      background: "#fbf1c7",
+      foreground: "#3c3836",
+      cursor: "#af3a03",
+      cursorAccent: "#fbf1c7",
+      selectionBackground: "#d5c4a1",
+      selectionForeground: "#282828",
+      black: "#3c3836",
+      red: "#cc241d",
+      green: "#98971a",
+      yellow: "#d79921",
+      blue: "#458588",
+      magenta: "#b16286",
+      cyan: "#689d6a",
+      white: "#7c6f64",
+      brightBlack: "#928374",
+      brightRed: "#9d0006",
+      brightGreen: "#79740e",
+      brightYellow: "#b57614",
+      brightBlue: "#076678",
+      brightMagenta: "#8f3f71",
+      brightCyan: "#427b58",
+      brightWhite: "#282828",
+    },
+  },
 ];
 
 const THEME_BY_ID = new Map<string, WorkspaceTheme>(
@@ -759,6 +870,7 @@ const THEME_BY_ID = new Map<string, WorkspaceTheme>(
 const THEME_ALIASES: Record<string, ThemeId> = {
   "github-dark": "midnight",
   monokai: "monokai-pro",
+  gruvbox: "gruvbox-dark",
 };
 
 export const TERMINAL_THEMES: Readonly<Record<ThemeId, ITheme>> =

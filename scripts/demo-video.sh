@@ -20,11 +20,39 @@ mkdir -p dist/demo
 for size in "$@"; do
   case $size in *[!0-9x]*|x*|*x) echo "Invalid size: $size" >&2; exit 1;; esac
   width=${size%x*} height=${size#*x}
+  speed=${DEMO_SPEED:-1.5}
   bun scripts/demo-video.ts "http://localhost:$port" "$scratch/work/.tmp" "$scratch/frames-$height" "$size"
-  ffmpeg -hide_banner -loglevel error -y -f concat -safe 0 -i "$scratch/frames-$height/list.txt" \
-    -vf "setpts=PTS/${DEMO_SPEED:-1.5},fps=30,scale=$width:$height:flags=lanczos,format=yuv420p" -c:v libx264 -preset slow -crf 18 \
-    -profile:v high -color_range tv -movflags +faststart "dist/demo/rexweb-pane-layout-demo-${height}p.mp4"
+  fm1_emu=${FM1_EMU:-/persistent/tools/fm1/fm1-live}
+  shrub_presets=${SHRUB_PRESETS_FWSC:-/persistent/tools/fm1/SHRUB-presets.fwsc}
+  score_py=${DEMO_SCORE_PYTHON:-/tmp/fm1-venv/bin/python3}
+  [ -x "$score_py" ] || score_py=python3
+  audio_wav=""
+  if [ "${DEMO_NO_AUDIO:-0}" != "1" ] && [ -x "$fm1_emu" ] && [ -f "$shrub_presets" ]; then
+    audio_wav="$scratch/frames-$height/soundtrack.wav"
+    "$score_py" scripts/demo-score.py \
+      --marks "$scratch/frames-$height/marks.json" \
+      --speed "$speed" \
+      --emu "$fm1_emu" \
+      --preset-fwsc "$shrub_presets" \
+      --out "$audio_wav"
+  fi
   out="dist/demo/rexweb-pane-layout-demo-${height}p"
+  if [ -n "$audio_wav" ]; then
+    ffmpeg -hide_banner -loglevel error -y \
+      -f concat -safe 0 -i "$scratch/frames-$height/list.txt" \
+      -i "$audio_wav" \
+      -filter:v "setpts=PTS/$speed,fps=30,scale=$width:$height:flags=lanczos,format=yuv420p" \
+      -c:v libx264 -preset slow -crf 18 -profile:v high -color_range tv \
+      -c:a aac -b:a 192k -ar 48000 -ac 2 -shortest \
+      -movflags +faststart "$out.mp4"
+  else
+    ffmpeg -hide_banner -loglevel error -y \
+      -f concat -safe 0 -i "$scratch/frames-$height/list.txt" \
+      -vf "setpts=PTS/$speed,fps=30,scale=$width:$height:flags=lanczos,format=yuv420p" \
+      -c:v libx264 -preset slow -crf 18 -profile:v high -color_range tv \
+      -movflags +faststart "$out.mp4"
+  fi
+  cp "$scratch/frames-$height/marks.json" "$out.marks.json"
   sh scripts/demo-gif.sh "$out.mp4" "$out.gif" >/dev/null
   echo "Wrote $out.mp4 and $out.gif"
 done

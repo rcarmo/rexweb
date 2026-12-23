@@ -1,6 +1,6 @@
 ---
 name: rexweb
-description: Open and update HTML, Markdown (with Pele Mermaid diagrams and Pierre syntax highlighting), Pierre file trees, 3D STL and STEP/IGES CAD models, interactive Three.js visualisations, images, SVG, video, audio, PDF and directory viewer panes in the current rexweb session.
+description: Open and update HTML, Markdown (with Mermaid diagrams and syntax highlighting), interactive file trees, 3D STL and STEP/IGES CAD models, interactive Three.js visualisations, images, SVG, video, audio, PDF and directory viewer panes in the current rexweb session.
 ---
 <!-- managed-by: rexweb -->
 
@@ -19,7 +19,7 @@ Inside a `rexweb` terminal, environment variables identify your session, pane an
 Use `rexweb view` to display any browser-renderable workspace file (HTML with relative CSS/JS/images, `.step`/`.stp`/`.iges`/`.igs` B-Rep CAD models, binary or ASCII `.stl` 3D meshes, PNG/JPEG/WebP/GIF/AVIF, SVG, MP4/WebM/Ogg video and audio, PDF, plain text, or a directory) in a pane:
 
 ```sh
-# Open a Pierre file browser at the current working directory (defaults to split left at 28%)
+# Open an interactive file browser at the current working directory (defaults to split left at 28%)
 rexweb files
 
 # Open a file browser at a specific directory, targeting a specific preview block, pre-expanded & filtered
