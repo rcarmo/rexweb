@@ -29,11 +29,13 @@ describe("curated Kintsugi theme palettes", () => {
         theme.surface,
         theme.raised,
         theme.line,
+        theme.lineStrong,
         theme.text,
         theme.muted,
         theme.accent,
         theme.accentContrast,
         theme.danger,
+        ...Object.values(theme.syntax),
         ...Object.values(theme.terminal),
       ]) {
         expect(hex).toMatch(HEX);

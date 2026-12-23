@@ -7,9 +7,8 @@ import {
   codeToHtml,
   init as initHighlights,
   isSupportedLanguage,
+  type Theme,
 } from "@pierre/highlights/core";
-import pierreDark from "@pierre/highlights/themes/pierre-dark";
-import pierreLight from "@pierre/highlights/themes/pierre-light";
 import { FileTree, type FileTreeIconConfig } from "@pierre/trees";
 import {
   createDomRenderer,
@@ -85,17 +84,113 @@ export function ensureHighlightsReady(
   return highlightsReadyPromise;
 }
 
-function isLightAppearance(): boolean {
-  if (typeof document === "undefined") return false;
-  return document.documentElement.style.colorScheme.includes("light");
-}
+/**
+ * `@pierre/highlights` CSS-palette theme mapped directly onto Kintsugi's
+ * `--syntax-*` and `--ansi-*` custom properties (adapted from
+ * `rcarmo/kintsugi` `packages/syntax/src/theme.ts`), so Markdown code fences
+ * and standalone source files recolour instantaneously across all 12 Kintsugi
+ * themes without re-lexing.
+ */
+export const KINTSUGI_SYNTAX_THEME: Theme = {
+  name: "kintsugi",
+  appearance: "dark",
+  style: {
+    foreground: "foreground",
+    background: "background",
+    players: [{ selection: "selection" }],
+    "terminal.ansi.black": "ansi-black",
+    "terminal.ansi.red": "ansi-red",
+    "terminal.ansi.green": "ansi-green",
+    "terminal.ansi.yellow": "ansi-yellow",
+    "terminal.ansi.blue": "ansi-blue",
+    "terminal.ansi.magenta": "ansi-magenta",
+    "terminal.ansi.cyan": "ansi-cyan",
+    "terminal.ansi.white": "ansi-white",
+    "terminal.ansi.bright_black": "ansi-bright-black",
+    "terminal.ansi.bright_red": "ansi-bright-red",
+    "terminal.ansi.bright_green": "ansi-bright-green",
+    "terminal.ansi.bright_yellow": "ansi-bright-yellow",
+    "terminal.ansi.bright_blue": "ansi-bright-blue",
+    "terminal.ansi.bright_magenta": "ansi-bright-magenta",
+    "terminal.ansi.bright_cyan": "ansi-bright-cyan",
+    "terminal.ansi.bright_white": "ansi-bright-white",
+    syntax: {
+      attribute: "attribute",
+      boolean: "literal",
+      comment: "comment",
+      constant: "constant",
+      "constant.builtin": "literal",
+      constructor: "type",
+      "diff.plus": "diff-plus",
+      "diff.minus": "diff-minus",
+      emphasis: { color: "string", font_style: "italic" },
+      "emphasis.strong": { color: "keyword", font_weight: 700 },
+      enum: "type",
+      function: "function",
+      keyword: "keyword",
+      label: "attribute",
+      link_uri: "link",
+      link_text: "link",
+      namespace: "type",
+      number: "number",
+      operator: "punctuation",
+      preproc: "keyword",
+      property: "attribute",
+      "property.json_key": "attribute",
+      punctuation: "punctuation",
+      "punctuation.list_marker": "attribute",
+      "punctuation.markup": "keyword",
+      selector: "tag",
+      "selector.class": "attribute",
+      "selector.id": "attribute",
+      "selector.pseudo": "attribute",
+      string: "string",
+      "string.escape": "string-expression",
+      "string.special.symbol": "constant",
+      "text.literal": "string",
+      tag: "tag",
+      title: { color: "keyword", font_weight: 700 },
+      type: "type",
+      variable: "variable",
+      variant: "type",
+    },
+  },
+  cssVariables: {
+    prefix: "--syntax-",
+    defaults: {
+      foreground: "var(--text)",
+      background: "transparent",
+      selection: "var(--selection-bg)",
+      "string-expression": "var(--syntax-string)",
+      "diff-plus": "var(--success)",
+      "diff-minus": "var(--danger)",
+      "ansi-black": "var(--ansi-black)",
+      "ansi-red": "var(--ansi-red)",
+      "ansi-green": "var(--ansi-green)",
+      "ansi-yellow": "var(--ansi-yellow)",
+      "ansi-blue": "var(--ansi-blue)",
+      "ansi-magenta": "var(--ansi-magenta)",
+      "ansi-cyan": "var(--ansi-cyan)",
+      "ansi-white": "var(--ansi-white)",
+      "ansi-bright-black": "var(--ansi-bright-black)",
+      "ansi-bright-red": "var(--ansi-bright-red)",
+      "ansi-bright-green": "var(--ansi-bright-green)",
+      "ansi-bright-yellow": "var(--ansi-bright-yellow)",
+      "ansi-bright-blue": "var(--ansi-bright-blue)",
+      "ansi-bright-magenta": "var(--ansi-bright-magenta)",
+      "ansi-bright-cyan": "var(--ansi-bright-cyan)",
+      "ansi-bright-white": "var(--ansi-bright-white)",
+    },
+  },
+};
 
-export function createPierreCodePlugin(light: boolean): CodeHighlighterPlugin {
-  const theme = light ? pierreLight : pierreDark;
+export function createPierreCodePlugin(): CodeHighlighterPlugin {
   const highlight = ({ code, language }: CodeOptions): string | null => {
     const lang = language.trim().toLowerCase();
     if (!lang || !isSupportedLanguage(lang)) return null;
-    const html = utf8Decoder.decode(codeToHtml(code, { theme, lang }));
+    const html = utf8Decoder.decode(
+      codeToHtml(code, { theme: KINTSUGI_SYNTAX_THEME, lang }),
+    );
     const start = html.indexOf("<code>");
     const end = html.lastIndexOf("</code>");
     if (start < 0 || end < 0) return null;
@@ -103,6 +198,8 @@ export function createPierreCodePlugin(light: boolean): CodeHighlighterPlugin {
   };
   return { highlight };
 }
+
+const pierreCodePlugin = createPierreCodePlugin();
 
 const mermaidPlugin = createMermaidPlugin({ render: renderPele });
 
@@ -149,7 +246,6 @@ function makeSafeUrlTransform(baseCapabilitySrc: string) {
 
 export function renderMarkdownHtml(
   markdown: string,
-  light = false,
   baseSrc = "http://localhost/viewer/t/doc.md",
 ): string {
   const renderer = createHtmlRenderer({
@@ -158,7 +254,7 @@ export function renderMarkdownHtml(
     lineNumbers: true,
     controls: { code: { copy: true, download: false } },
     plugins: {
-      code: createPierreCodePlugin(light),
+      code: pierreCodePlugin,
       mermaid: mermaidPlugin,
     },
     urlTransform: makeSafeUrlTransform(baseSrc),
@@ -214,21 +310,18 @@ export function mountMarkdownViewer(
   container.append(stage);
 
   let domRenderer: ReturnType<typeof createDomRenderer> | undefined;
-  let themeObserver: MutationObserver | undefined;
-  let sourceText = "";
-  let currentLight = isLightAppearance();
 
-  const buildHtmlOptions = (light: boolean): HtmlOptions => ({
+  const htmlOptions: HtmlOptions = {
     math: true,
     cjk: true,
     lineNumbers: true,
     controls: { code: { copy: true, download: false } },
     plugins: {
-      code: createPierreCodePlugin(light),
+      code: pierreCodePlugin,
       mermaid: mermaidPlugin,
     },
     urlTransform: makeSafeUrlTransform(src),
-  });
+  };
 
   void (async () => {
     try {
@@ -245,7 +338,7 @@ export function mountMarkdownViewer(
       if (bytes.byteLength > MAX_MARKDOWN_BYTES) {
         throw new Error("Markdown file exceeds 16 MiB viewer limit");
       }
-      sourceText = utf8Decoder.decode(bytes);
+      const sourceText = utf8Decoder.decode(bytes);
       const lineCount =
         sourceText.length === 0 ? 0 : sourceText.split("\n").length;
       onSummary(`${lineCount} ${lineCount === 1 ? "line" : "lines"}`);
@@ -255,8 +348,7 @@ export function mountMarkdownViewer(
       article.className = "markdown-document pele";
       stage.append(article);
 
-      currentLight = isLightAppearance();
-      domRenderer = createDomRenderer(article, buildHtmlOptions(currentLight));
+      domRenderer = createDomRenderer(article, htmlOptions);
       domRenderer.connect();
       domRenderer.update(sourceText, false, false, false);
 
@@ -293,18 +385,6 @@ export function mountMarkdownViewer(
           }
         }
       });
-
-      themeObserver = new MutationObserver(() => {
-        const nextLight = isLightAppearance();
-        if (nextLight === currentLight || !domRenderer) return;
-        currentLight = nextLight;
-        domRenderer.configure(buildHtmlOptions(currentLight));
-        domRenderer.update(sourceText, false, false, false);
-      });
-      themeObserver.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ["data-theme", "style"],
-      });
     } catch (err) {
       if (disposed) return;
       statusEl.textContent = `Could not load Markdown: ${err instanceof Error ? err.message : String(err)}`;
@@ -316,7 +396,6 @@ export function mountMarkdownViewer(
     dispose() {
       disposed = true;
       abortController.abort();
-      themeObserver?.disconnect();
       domRenderer?.disconnect();
     },
   };
@@ -353,8 +432,6 @@ export function mountCodeViewer(
   statusEl.textContent = "Loading source…";
   stage.append(statusEl);
   container.append(stage);
-
-  let themeObserver: MutationObserver | undefined;
 
   void (async () => {
     try {
@@ -415,38 +492,23 @@ export function mountCodeViewer(
 
       const codeEl = document.createElement("code");
       codeEl.className = "pierre-code-body";
+      if (isSupportedLanguage(lang)) {
+        const html = utf8Decoder.decode(
+          codeToHtml(trimmedEnd, { theme: KINTSUGI_SYNTAX_THEME, lang }),
+        );
+        const sIdx = html.indexOf("<code>");
+        const eIdx = html.lastIndexOf("</code>");
+        codeEl.innerHTML =
+          sIdx >= 0 && eIdx > sIdx
+            ? html.slice(sIdx + 6, eIdx)
+            : escapeHtml(trimmedEnd);
+      } else {
+        codeEl.innerHTML = escapeHtml(trimmedEnd);
+      }
+
       pre.append(gutter, codeEl);
       wrapper.append(toolbar, pre);
       stage.append(wrapper);
-
-      let currentLight = isLightAppearance();
-      const renderHighlighted = (light: boolean) => {
-        const theme = light ? pierreLight : pierreDark;
-        if (isSupportedLanguage(lang)) {
-          const html = utf8Decoder.decode(
-            codeToHtml(trimmedEnd, { theme, lang }),
-          );
-          const sIdx = html.indexOf("<code>");
-          const eIdx = html.lastIndexOf("</code>");
-          if (sIdx >= 0 && eIdx > sIdx) {
-            codeEl.innerHTML = html.slice(sIdx + 6, eIdx);
-            return;
-          }
-        }
-        codeEl.innerHTML = escapeHtml(trimmedEnd);
-      };
-      renderHighlighted(currentLight);
-
-      themeObserver = new MutationObserver(() => {
-        const nextLight = isLightAppearance();
-        if (nextLight === currentLight) return;
-        currentLight = nextLight;
-        renderHighlighted(currentLight);
-      });
-      themeObserver.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ["data-theme", "style"],
-      });
     } catch (err) {
       if (disposed) return;
       statusEl.textContent = `Could not load file: ${err instanceof Error ? err.message : String(err)}`;
@@ -458,7 +520,6 @@ export function mountCodeViewer(
     dispose() {
       disposed = true;
       abortController.abort();
-      themeObserver?.disconnect();
     },
   };
 }

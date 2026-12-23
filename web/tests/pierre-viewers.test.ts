@@ -46,33 +46,29 @@ describe("Markdown (Words + Pele Mermaid + Pierre Highlights) & Tree paths", () 
       "```",
     ].join("\n");
 
-    const darkHtml = renderMarkdownHtml(
+    const html = renderMarkdownHtml(
       md,
-      false,
-      "https://localhost:8443/rex/viewer/tok123/docs/guide.md",
-    );
-    const lightHtml = renderMarkdownHtml(
-      md,
-      true,
       "https://localhost:8443/rex/viewer/tok123/docs/guide.md",
     );
 
-    expect(darkHtml).toContain("Architecture");
-    expect(darkHtml).toContain("<table");
-    expect(darkHtml).toContain('data-markdown="mermaid"');
-    expect(darkHtml).toContain("<svg");
-    expect(darkHtml).toContain("Browser UI");
-    expect(darkHtml).toContain('data-markdown="code-block"');
-    expect(darkHtml).toContain("style=");
-    expect(darkHtml).not.toEqual(lightHtml);
+    expect(html).toContain("Architecture");
+    expect(html).toContain("<table");
+    expect(html).toContain('data-markdown="mermaid"');
+    expect(html).toContain("<svg");
+    expect(html).toContain("Browser UI");
+    expect(html).toContain('data-markdown="code-block"');
+    expect(html).toContain("var(--syntax-keyword)");
+    expect(html).toContain("var(--syntax-type)");
+    expect(html).toContain("var(--syntax-number)");
+    expect(html).not.toMatch(/style="color:#[0-9a-f]{3,8}"/i);
 
     // Relative image resolved against capability URL; XSS script & javascript: dropped.
-    expect(darkHtml).toContain(
+    expect(html).toContain(
       "https://localhost:8443/rex/viewer/tok123/docs/images/arch.svg",
     );
-    expect(darkHtml).not.toContain("<script");
-    expect(darkHtml).not.toContain("window.__xss");
-    expect(darkHtml).not.toContain("javascript:");
+    expect(html).not.toContain("<script");
+    expect(html).not.toContain("window.__xss");
+    expect(html).not.toContain("javascript:");
   });
 
   test("resolves directory and relative Markdown paths safely", () => {

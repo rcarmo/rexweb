@@ -18,6 +18,23 @@ export type ThemeId =
 
 export type ThemePreference = "auto" | ThemeId;
 
+export interface ThemeSyntaxPalette {
+  readonly keyword: string;
+  readonly string: string;
+  readonly number: string;
+  readonly comment: string;
+  readonly function: string;
+  readonly variable: string;
+  readonly type: string;
+  readonly literal: string;
+  readonly attribute: string;
+  readonly tag: string;
+  readonly constant: string;
+  readonly punctuation: string;
+  readonly link: string;
+  readonly codeSurface?: string;
+}
+
 export interface WorkspaceTheme {
   readonly id: ThemeId;
   readonly label: string;
@@ -27,11 +44,13 @@ export interface WorkspaceTheme {
   readonly surface: string;
   readonly raised: string;
   readonly line: string;
+  readonly lineStrong: string;
   readonly text: string;
   readonly muted: string;
   readonly accent: string;
   readonly accentContrast: string;
   readonly danger: string;
+  readonly syntax: ThemeSyntaxPalette;
   readonly terminal: Required<
     Pick<
       ITheme,
@@ -78,11 +97,27 @@ export const WORKSPACE_THEMES: readonly WorkspaceTheme[] = [
     surface: "#0d1117",
     raised: "#1c2128",
     line: "#222a33",
+    lineStrong: "#363c46",
     text: "#e6edf3",
     muted: "#6e7681",
     accent: "#58a6ff",
     accentContrast: "#0d1117",
     danger: "#f85149",
+    syntax: {
+      keyword: "#ff7b72",
+      string: "#a5d6ff",
+      number: "#79c0ff",
+      comment: "#8b949e",
+      function: "#d2a8ff",
+      variable: "#ffa657",
+      type: "#7ee787",
+      literal: "#79c0ff",
+      attribute: "#79c0ff",
+      tag: "#7ee787",
+      constant: "#79c0ff",
+      punctuation: "#e6edf3",
+      link: "#79c0ff",
+    },
     terminal: {
       background: "#0d1117",
       foreground: "#8b949e",
@@ -117,11 +152,27 @@ export const WORKSPACE_THEMES: readonly WorkspaceTheme[] = [
     surface: "#f6f8fa",
     raised: "#ffffff",
     line: "#eaedf0",
+    lineStrong: "#d9dfe5",
     text: "#24292f",
     muted: "#57606a",
     accent: "#0969da",
     accentContrast: "#ffffff",
     danger: "#cf222e",
+    syntax: {
+      keyword: "#cf222e",
+      string: "#0a3069",
+      number: "#0550ae",
+      comment: "#6e7781",
+      function: "#8250df",
+      variable: "#c65608",
+      type: "#e16209",
+      literal: "#0550ae",
+      attribute: "#0550ae",
+      tag: "#cf222e",
+      constant: "#0550ae",
+      punctuation: "#24292f",
+      link: "#0550ae",
+    },
     terminal: {
       background: "#f6f8fa",
       foreground: "#24292f",
@@ -156,11 +207,28 @@ export const WORKSPACE_THEMES: readonly WorkspaceTheme[] = [
     surface: "#2d2a2e",
     raised: "#363237",
     line: "#444046",
+    lineStrong: "#69666a",
     text: "#fcfcfa",
     muted: "#c1c0c0",
     accent: "#ff6188",
     accentContrast: "#2d2a2e",
     danger: "#ff4f5e",
+    syntax: {
+      keyword: "#ff6188",
+      string: "#ffd866",
+      number: "#ab9df2",
+      comment: "#8f8b8f",
+      function: "#a9dc76",
+      variable: "#fcfcfa",
+      type: "#78dce8",
+      literal: "#ab9df2",
+      attribute: "#78dce8",
+      tag: "#78dce8",
+      constant: "#ab9df2",
+      punctuation: "#fcfcfa",
+      link: "#ffd866",
+      codeSurface: "#2d2a2e",
+    },
     terminal: {
       background: "#2d2a2e",
       foreground: "#fcfcfa",
@@ -195,11 +263,27 @@ export const WORKSPACE_THEMES: readonly WorkspaceTheme[] = [
     surface: "#f7f2de",
     raised: "#fffdf5",
     line: "#e9e7e5",
+    lineStrong: "#d9d8e1",
     text: "#1f1f1f",
     muted: "#6c664b",
     accent: "#644ac9",
     accentContrast: "#ffffff",
     danger: "#cb3a2a",
+    syntax: {
+      keyword: "#a3144d",
+      string: "#846e15",
+      number: "#a34d14",
+      comment: "#6c664b",
+      function: "#14710a",
+      variable: "#a34d14",
+      type: "#036a96",
+      literal: "#644ac9",
+      attribute: "#14710a",
+      tag: "#a3144d",
+      constant: "#644ac9",
+      punctuation: "#1f1f1f",
+      link: "#14710a",
+    },
     terminal: {
       background: "#f7f2de",
       foreground: "#1f1f1f",
@@ -234,11 +318,27 @@ export const WORKSPACE_THEMES: readonly WorkspaceTheme[] = [
     surface: "#002b36",
     raised: "#0b3c4a",
     line: "#0f3b46",
+    lineStrong: "#154048",
     text: "#eee8d5",
     muted: "#93a1a1",
     accent: "#268bd2",
     accentContrast: "#ffffff",
     danger: "#e25754",
+    syntax: {
+      keyword: "#859900",
+      string: "#2aa198",
+      number: "#d33682",
+      comment: "#5b7178",
+      function: "#268bd2",
+      variable: "#839496",
+      type: "#cb4b16",
+      literal: "#cb4b16",
+      attribute: "#268bd2",
+      tag: "#859900",
+      constant: "#cb4b16",
+      punctuation: "#839496",
+      link: "#268bd2",
+    },
     terminal: {
       background: "#002b36",
       foreground: "#b3c1c3",
@@ -273,11 +373,27 @@ export const WORKSPACE_THEMES: readonly WorkspaceTheme[] = [
     surface: "#f5efdc",
     raised: "#fefbf4",
     line: "#f0e9d6",
+    lineStrong: "#e6decc",
     text: "#4f646b",
     muted: "#657b83",
     accent: "#1f78b4",
     accentContrast: "#ffffff",
     danger: "#dc322f",
+    syntax: {
+      keyword: "#798c00",
+      string: "#26928a",
+      number: "#d33682",
+      comment: "#7a8686",
+      function: "#2589cf",
+      variable: "#61767e",
+      type: "#cb4b16",
+      literal: "#c74a16",
+      attribute: "#2178b5",
+      tag: "#6a7a00",
+      constant: "#c74a16",
+      punctuation: "#61767e",
+      link: "#2178b5",
+    },
     terminal: {
       background: "#f5efdc",
       foreground: "#4f646b",
@@ -312,11 +428,27 @@ export const WORKSPACE_THEMES: readonly WorkspaceTheme[] = [
     surface: "#2e3440",
     raised: "#3b4252",
     line: "#414a5b",
+    lineStrong: "#4c566a",
     text: "#eceff4",
     muted: "#818ea4",
     accent: "#88c0d0",
     accentContrast: "#2e3440",
     danger: "#d57780",
+    syntax: {
+      keyword: "#81a1c1",
+      string: "#a3be8c",
+      number: "#b48ead",
+      comment: "#7b889e",
+      function: "#88c0d0",
+      variable: "#d08770",
+      type: "#8fbcbb",
+      literal: "#b48ead",
+      attribute: "#88c0d0",
+      tag: "#81a1c1",
+      constant: "#b48ead",
+      punctuation: "#eceff4",
+      link: "#88c0d0",
+    },
     terminal: {
       background: "#2e3440",
       foreground: "#c4ccd9",
@@ -351,11 +483,27 @@ export const WORKSPACE_THEMES: readonly WorkspaceTheme[] = [
     surface: "#e7e8ea",
     raised: "#fafafa",
     line: "#bdc4cf",
+    lineStrong: "#858fa2",
     text: "#1f252e",
     muted: "#4c566a",
     accent: "#3f638a",
     accentContrast: "#ffffff",
     danger: "#a33f49",
+    syntax: {
+      keyword: "#516579",
+      string: "#3c4b31",
+      number: "#745c70",
+      comment: "#596275",
+      function: "#496870",
+      variable: "#845140",
+      type: "#4f6867",
+      literal: "#785a73",
+      attribute: "#3e6470",
+      tag: "#42668c",
+      constant: "#785a73",
+      punctuation: "#1f252e",
+      link: "#3e6470",
+    },
     terminal: {
       background: "#e7e8ea",
       foreground: "#1f252e",
@@ -390,11 +538,28 @@ export const WORKSPACE_THEMES: readonly WorkspaceTheme[] = [
     surface: "#1e1e2e",
     raised: "#313244",
     line: "#585b70",
+    lineStrong: "#6f748a",
     text: "#d0d9f7",
     muted: "#a6adc8",
     accent: "#89b4fa",
     accentContrast: "#181825",
     danger: "#f38ba8",
+    syntax: {
+      keyword: "#cba6f7",
+      string: "#a6e3a1",
+      number: "#fab387",
+      comment: "#9399b2",
+      function: "#89b4fa",
+      variable: "#cdd6f4",
+      type: "#f9e2af",
+      literal: "#fab387",
+      attribute: "#89b4fa",
+      tag: "#f9e2af",
+      constant: "#fab387",
+      punctuation: "#9399b2",
+      link: "#89b4fa",
+      codeSurface: "#1e1e2e",
+    },
     terminal: {
       background: "#1e1e2e",
       foreground: "#cdd6f4",
@@ -429,11 +594,27 @@ export const WORKSPACE_THEMES: readonly WorkspaceTheme[] = [
     surface: "#e6e9ef",
     raised: "#f9f9fb",
     line: "#d1d4dc",
+    lineStrong: "#b9bdc9",
     text: "#4c4f69",
     muted: "#555871",
     accent: "#1d62eb",
     accentContrast: "#ffffff",
     danger: "#d20f39",
+    syntax: {
+      keyword: "#8839ef",
+      string: "#3a9127",
+      number: "#d95509",
+      comment: "#7b7e92",
+      function: "#1e66f5",
+      variable: "#4c4f69",
+      type: "#b27117",
+      literal: "#bc4a08",
+      attribute: "#1d64f0",
+      tag: "#8839ef",
+      constant: "#bc4a08",
+      punctuation: "#6b6d7e",
+      link: "#1d64f0",
+    },
     terminal: {
       background: "#e6e9ef",
       foreground: "#4c4f69",
@@ -468,11 +649,27 @@ export const WORKSPACE_THEMES: readonly WorkspaceTheme[] = [
     surface: "#2b2018",
     raised: "#3a2e21",
     line: "#46382a",
+    lineStrong: "#574536",
     text: "#f3e8db",
     muted: "#8e745c",
     accent: "#d8a373",
     accentContrast: "#2b2018",
     danger: "#d98b76",
+    syntax: {
+      keyword: "#e5786d",
+      string: "#d8c06f",
+      number: "#e0b07a",
+      comment: "#8e745c",
+      function: "#c9a0dc",
+      variable: "#d8a373",
+      type: "#b5c98f",
+      literal: "#e0b07a",
+      attribute: "#d8a373",
+      tag: "#b5c98f",
+      constant: "#e0b07a",
+      punctuation: "#f3e8db",
+      link: "#d8a373",
+    },
     terminal: {
       background: "#2b2018",
       foreground: "#c2a98f",
@@ -507,11 +704,27 @@ export const WORKSPACE_THEMES: readonly WorkspaceTheme[] = [
     surface: "#f3ebe1",
     raised: "#fffcf8",
     line: "#eae0d4",
+    lineStrong: "#ddd0bf",
     text: "#2b2018",
     muted: "#7d6650",
     accent: "#9a5a2a",
     accentContrast: "#ffffff",
     danger: "#a8442f",
+    syntax: {
+      keyword: "#c4665d",
+      string: "#91804a",
+      number: "#9d7b55",
+      comment: "#8e745c",
+      function: "#9576a3",
+      variable: "#9a5a2a",
+      type: "#798660",
+      literal: "#9a5a12",
+      attribute: "#9a5a2a",
+      tag: "#4f6b2a",
+      constant: "#9a5a12",
+      punctuation: "#2b2018",
+      link: "#9a5a2a",
+    },
     terminal: {
       background: "#f3ebe1",
       foreground: "#4a3b2e",
@@ -607,6 +820,7 @@ export function applyDocumentTheme(doc: Document, theme: WorkspaceTheme): void {
   root.style.setProperty("--text", theme.text);
   root.style.setProperty("--muted", theme.muted);
   root.style.setProperty("--line", theme.line);
+  root.style.setProperty("--line-strong", theme.lineStrong);
   root.style.setProperty("--accent", theme.accent);
   root.style.setProperty("--accent-contrast", theme.accentContrast);
   root.style.setProperty(
@@ -616,12 +830,61 @@ export function applyDocumentTheme(doc: Document, theme: WorkspaceTheme): void {
   root.style.setProperty("--danger", theme.danger);
   root.style.setProperty("--success", theme.terminal.green);
   root.style.setProperty("--warning", theme.terminal.yellow);
+  root.style.setProperty("--selection-bg", theme.terminal.selectionBackground);
+  root.style.setProperty("--selection-fg", theme.terminal.selectionForeground);
+  root.style.setProperty("--ansi-black", theme.terminal.black);
   root.style.setProperty("--ansi-red", theme.terminal.red);
   root.style.setProperty("--ansi-green", theme.terminal.green);
   root.style.setProperty("--ansi-yellow", theme.terminal.yellow);
   root.style.setProperty("--ansi-blue", theme.terminal.blue);
   root.style.setProperty("--ansi-magenta", theme.terminal.magenta);
   root.style.setProperty("--ansi-cyan", theme.terminal.cyan);
+  root.style.setProperty("--ansi-white", theme.terminal.white);
+  root.style.setProperty("--ansi-bright-black", theme.terminal.brightBlack);
+  root.style.setProperty("--ansi-bright-red", theme.terminal.brightRed);
+  root.style.setProperty("--ansi-bright-green", theme.terminal.brightGreen);
+  root.style.setProperty("--ansi-bright-yellow", theme.terminal.brightYellow);
+  root.style.setProperty("--ansi-bright-blue", theme.terminal.brightBlue);
+  root.style.setProperty("--ansi-bright-magenta", theme.terminal.brightMagenta);
+  root.style.setProperty("--ansi-bright-cyan", theme.terminal.brightCyan);
+  root.style.setProperty("--ansi-bright-white", theme.terminal.brightWhite);
+
+  const isLight = theme.appearance === "light";
+  root.style.setProperty(
+    "--region-header-surface",
+    isLight
+      ? `color-mix(in srgb, ${theme.surface} 98.4%, #000 1.6%)`
+      : `color-mix(in srgb, ${theme.surface} 82%, #000 6%)`,
+  );
+  root.style.setProperty(
+    "--source-surface",
+    theme.syntax.codeSurface ??
+      (isLight
+        ? `color-mix(in srgb, ${theme.surface} 97.8%, #000 2.2%)`
+        : `color-mix(in srgb, ${theme.surface} 72%, #000 8%)`),
+  );
+  root.style.setProperty(
+    "--code-surface",
+    theme.syntax.codeSurface ??
+      (isLight
+        ? `color-mix(in srgb, ${theme.surface} 96.6%, #000 3.4%)`
+        : `color-mix(in srgb, ${theme.surface} 45%, #000 14%)`),
+  );
+
+  root.style.setProperty("--syntax-keyword", theme.syntax.keyword);
+  root.style.setProperty("--syntax-string", theme.syntax.string);
+  root.style.setProperty("--syntax-string-expression", theme.syntax.string);
+  root.style.setProperty("--syntax-number", theme.syntax.number);
+  root.style.setProperty("--syntax-comment", theme.syntax.comment);
+  root.style.setProperty("--syntax-function", theme.syntax.function);
+  root.style.setProperty("--syntax-variable", theme.syntax.variable);
+  root.style.setProperty("--syntax-type", theme.syntax.type);
+  root.style.setProperty("--syntax-literal", theme.syntax.literal);
+  root.style.setProperty("--syntax-attribute", theme.syntax.attribute);
+  root.style.setProperty("--syntax-tag", theme.syntax.tag);
+  root.style.setProperty("--syntax-constant", theme.syntax.constant);
+  root.style.setProperty("--syntax-punctuation", theme.syntax.punctuation);
+  root.style.setProperty("--syntax-link", theme.syntax.link);
   for (const meta of doc.querySelectorAll<HTMLMetaElement>(
     'meta[name="theme-color"]',
   )) {
