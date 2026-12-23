@@ -53,6 +53,7 @@ type viewerOptions struct {
 	URL   string `json:"url"`
 	Title string `json:"title"`
 	Watch *bool  `json:"watch"`
+	Tree  *bool  `json:"tree"`
 }
 
 type browserViewerMetadata struct {
@@ -95,6 +96,7 @@ type viewerBlock struct {
 	size       int64
 	modNano    int64
 	watch      bool
+	treeMode   bool
 	status     string
 	errMsg     string
 }
@@ -252,6 +254,11 @@ func (v *viewerBlock) configure(opts viewerOptions, sandboxCaller bool, policy V
 	defer v.mu.Unlock()
 	if opts.Watch != nil {
 		v.watch = *opts.Watch
+	}
+	if opts.Tree != nil {
+		v.treeMode = *opts.Tree
+	} else {
+		v.treeMode = false
 	}
 	if hasURL {
 		parsed, err := validateViewerURL(strings.TrimSpace(opts.URL), sandboxCaller, policy)
@@ -416,24 +423,26 @@ func (v *viewerBlock) inspectFileLocked(root *uploadRoot) (changed bool) {
 	defer f.Close()
 
 	if info.IsDir() {
-		indexRel := "index.html"
-		if v.reqPath != "." {
-			indexRel = v.reqPath + "/index.html"
-		}
-		if idxFile, idxInfo, idxErr := openWorkspacePath(root, indexRel); idxErr == nil {
-			idxFile.Close()
-			if idxInfo.Mode().IsRegular() {
-				nano := idxInfo.ModTime().UnixNano()
-				size := idxInfo.Size()
-				wasChanged := v.status != "ready" || v.entryPath != indexRel || v.size != size || v.modNano != nano
-				v.entryPath = indexRel
-				v.kind = "html"
-				v.mime = "text/html; charset=utf-8"
-				v.size = size
-				v.modNano = nano
-				v.status = "ready"
-				v.errMsg = ""
-				return wasChanged
+		if !v.treeMode {
+			indexRel := "index.html"
+			if v.reqPath != "." {
+				indexRel = v.reqPath + "/index.html"
+			}
+			if idxFile, idxInfo, idxErr := openWorkspacePath(root, indexRel); idxErr == nil {
+				idxFile.Close()
+				if idxInfo.Mode().IsRegular() {
+					nano := idxInfo.ModTime().UnixNano()
+					size := idxInfo.Size()
+					wasChanged := v.status != "ready" || v.entryPath != indexRel || v.size != size || v.modNano != nano
+					v.entryPath = indexRel
+					v.kind = "html"
+					v.mime = "text/html; charset=utf-8"
+					v.size = size
+					v.modNano = nano
+					v.status = "ready"
+					v.errMsg = ""
+					return wasChanged
+				}
 			}
 		}
 		nano := info.ModTime().UnixNano()
@@ -493,12 +502,20 @@ func (v *viewerBlock) metadataSummary(root *uploadRoot) *browserViewerMetadata {
 			src = "viewer/" + v.token + "/" + escapeRelURLPath(v.entryPath)
 		}
 	}
+	reportPath := v.reqPath
+	if v.sourceKind == "file" && v.external != nil {
+		if v.reqPath == "." || v.reqPath == "" {
+			reportPath = v.external.path
+		} else {
+			reportPath = filepath.Join(v.external.path, filepath.FromSlash(v.reqPath))
+		}
+	}
 	return &browserViewerMetadata{
 		Generation: v.generation,
 		Kind:       v.kind,
 		SourceKind: v.sourceKind,
 		Title:      v.title,
-		Path:       v.reqPath,
+		Path:       reportPath,
 		EntryPath:  v.entryPath,
 		URL:        v.targetURL,
 		Src:        src,
@@ -595,7 +612,14 @@ func classifyViewerExtension(relPath string, sniff []byte) (mimeType, kind strin
 		return "font/otf", "binary"
 	case ".xml":
 		return "application/xml; charset=utf-8", "text"
-	case ".txt", ".md", ".log", ".csv", ".tsv", ".yaml", ".yml", ".toml", ".sh", ".py", ".go", ".ts", ".tsx", ".rs", ".c", ".h":
+	case ".md", ".markdown", ".mdown", ".mkd":
+		return "text/markdown; charset=utf-8", "markdown"
+	case ".txt", ".log", ".csv", ".tsv", ".yaml", ".yml", ".toml", ".sh", ".bash", ".zsh", ".py", ".go", ".ts", ".tsx", ".jsx", ".rs", ".c", ".h", ".cc", ".cpp", ".hpp", ".java", ".kt", ".swift", ".rb", ".php", ".lua", ".zig", ".sql", ".graphql", ".proto", ".mk", ".dockerfile":
+		return "text/plain; charset=utf-8", "text"
+	}
+	baseLower := strings.ToLower(path.Base(relPath))
+	switch baseLower {
+	case "makefile", "dockerfile", "containerfile", "justfile":
 		return "text/plain; charset=utf-8", "text"
 	}
 	if len(sniff) > 0 {
@@ -815,6 +839,10 @@ func (s *Store) ServeViewerContent(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 
 	if info.IsDir() {
+		if r.URL.Query().Get("tree") == "1" {
+			serveDirectoryTreeJSON(w, r, root, relPath)
+			return
+		}
 		if !trailingSlash {
 			http.Redirect(w, r, r.URL.Path+"/", http.StatusFound)
 			return
@@ -904,6 +932,100 @@ func (s *Store) ServeViewerContent(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, path.Base(relPath), info.ModTime(), f)
 }
 
+func serveDirectoryTreeJSON(w http.ResponseWriter, r *http.Request, root *uploadRoot, baseRel string) {
+	rawSub := strings.TrimSpace(r.URL.Query().Get("sub"))
+	rawSub = strings.TrimSuffix(strings.TrimPrefix(rawSub, "/"), "/")
+	cleanSub := ""
+	if rawSub != "" && rawSub != "." {
+		for _, seg := range strings.Split(rawSub, "/") {
+			if seg == ".." || strings.ContainsRune(seg, 0) {
+				http.Error(w, "invalid tree subdirectory", http.StatusForbidden)
+				return
+			}
+		}
+		var err error
+		cleanSub, err = cleanWorkspaceRelPath(rawSub, "")
+		if err != nil {
+			http.Error(w, "invalid tree subdirectory", http.StatusForbidden)
+			return
+		}
+	}
+
+	targetRel := baseRel
+	if cleanSub != "" && cleanSub != "." {
+		if baseRel == "." || baseRel == "" {
+			targetRel = cleanSub
+		} else {
+			targetRel = baseRel + "/" + cleanSub
+		}
+	}
+
+	dirFile, dirInfo, err := openWorkspacePath(root, targetRel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) {
+			http.NotFound(w, r)
+			return
+		}
+		http.Error(w, "forbidden directory path", http.StatusForbidden)
+		return
+	}
+	defer dirFile.Close()
+	if !dirInfo.IsDir() {
+		http.Error(w, "not a directory", http.StatusBadRequest)
+		return
+	}
+
+	entries, readErr := dirFile.ReadDir(4000)
+	if readErr != nil && readErr != io.EOF {
+		http.Error(w, "cannot read directory", http.StatusInternalServerError)
+		return
+	}
+	slices.SortFunc(entries, func(a, b os.DirEntry) int {
+		if a.IsDir() != b.IsDir() {
+			if a.IsDir() {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(strings.ToLower(a.Name()), strings.ToLower(b.Name()))
+	})
+
+	prefix := ""
+	if cleanSub != "" && cleanSub != "." {
+		prefix = cleanSub + "/"
+	}
+	paths := make([]string, 0, len(entries))
+	unloaded := make([]string, 0)
+	for _, entry := range entries {
+		mode := entry.Type()
+		if mode&os.ModeSymlink != 0 {
+			continue
+		}
+		name := entry.Name()
+		if name == "" || strings.ContainsRune(name, '\n') || strings.ContainsRune(name, 0) {
+			continue
+		}
+		if entry.IsDir() {
+			dirPath := prefix + name + "/"
+			paths = append(paths, dirPath)
+			unloaded = append(unloaded, dirPath)
+		} else if mode.IsRegular() {
+			paths = append(paths, prefix+name)
+		}
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method == http.MethodHead {
+		return
+	}
+	_ = json.NewEncoder(w).Encode(fields{
+		"paths":                paths,
+		"unloaded_directories": unloaded,
+	})
+}
+
 func matchVendoredViewerAsset(relPath string) (string, bool) {
 	const prefix = "_vendor/three/"
 	idx := strings.Index(relPath, prefix)
@@ -922,7 +1044,7 @@ func viewerCreatorDescriptor(hostID string) fields {
 	return fields{
 		"name":        rexViewerCreator,
 		"title":       "Viewer",
-		"description": "Display workspace HTML (with vendored three.js at ./_vendor/three/), STL and STEP/IGES 3D models, images, SVG, video, audio, PDFs, directories, or URLs.",
+		"description": "Display workspace HTML (with vendored three.js at ./_vendor/three/), Markdown with Mermaid diagrams, Pierre file trees, STL and STEP/IGES 3D models, images, SVG, video, audio, PDFs, or URLs.",
 		"host_id":     hostID,
 		"flavors": []fields{{
 			"name":        "view",
@@ -936,6 +1058,7 @@ func viewerCreatorDescriptor(hostID string) fields {
 					"url":   fields{"type": "string", "description": "HTTP or HTTPS URL to frame when permitted by the server's viewer policy."},
 					"title": fields{"type": "string", "description": "Optional display title for the viewer pane."},
 					"watch": fields{"type": "boolean", "description": "Reload automatically when the underlying workspace file changes. Defaults to true."},
+					"tree":  fields{"type": "boolean", "description": "Open a directory as an interactive file tree even when index.html is present."},
 				},
 				"additionalProperties": false,
 			},
@@ -969,6 +1092,7 @@ func viewerAPI() fields {
 						"url":   fields{"type": "string"},
 						"title": fields{"type": "string"},
 						"watch": fields{"type": "boolean"},
+						"tree":  fields{"type": "boolean"},
 					},
 					"additionalProperties": false,
 				},

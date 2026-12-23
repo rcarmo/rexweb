@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -43,6 +44,9 @@ func TestViewerBlockConfinementRangeAndRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "raw-step"), []byte("ISO-10303-21;\nHEADER;\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# Hello\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, filepath.Join(root, "escape-link.txt")); err != nil {
@@ -143,6 +147,7 @@ func TestViewerBlockConfinementRangeAndRevocation(t *testing.T) {
 		{"part.step", "model/step", "step"},
 		{"part.igs", "model/iges", "step"},
 		{"raw-step", "model/step", "step"},
+		{"README.md", "text/markdown; charset=utf-8", "markdown"},
 	} {
 		cReq := httptest.NewRequest(http.MethodGet, "/viewer/"+v.token+"/"+tc.rel, nil)
 		cRec := httptest.NewRecorder()
@@ -175,10 +180,11 @@ func TestViewerBlockConfinementRangeAndRevocation(t *testing.T) {
 		}
 	}
 
-	// Symlink escape and '..' segments fail closed.
+	// Symlink escape and '..' segments fail closed, including ?tree=1 queries.
 	for _, esc := range []string{
 		"/viewer/" + v.token + "/escape-link.txt",
 		"/viewer/" + v.token + "/site/../../secret.txt",
+		"/viewer/" + v.token + "/?tree=1&sub=../secret",
 	} {
 		escReq := httptest.NewRequest(http.MethodGet, esc, nil)
 		escRec := httptest.NewRecorder()
@@ -186,6 +192,51 @@ func TestViewerBlockConfinementRangeAndRevocation(t *testing.T) {
 		if escRec.Code != http.StatusForbidden {
 			t.Fatalf("expected 403 for %q, got %d", esc, escRec.Code)
 		}
+	}
+
+	// Tree mode forces directory kind even when index.html exists, and ?tree=1 paginates children without symlinks.
+	treeTrue := true
+	if _, err := s.mutate(action{Op: "open-viewer", Session: sessionID, Block: v.id, Path: "site", Tree: &treeTrue}); err != nil {
+		t.Fatalf("open-viewer site with tree=true: %v", err)
+	}
+	s.mu.Lock()
+	_, _, treeViewers, treeRoot := s.browserWorkspaceWithViewersLocked(sessionID)
+	s.mu.Unlock()
+	treeView := fields{}
+	addBrowserViewerMetadata(treeView, treeViewers, treeRoot)
+	if gotKind := treeView["viewer_metadata"].(map[string]*browserViewerMetadata)[v.id].Kind; gotKind != "directory" {
+		t.Fatalf("tree=true on directory with index.html: got kind=%q, want directory", gotKind)
+	}
+
+	treeRec := httptest.NewRecorder()
+	s.ServeViewerContent(treeRec, httptest.NewRequest(http.MethodGet, "/viewer/"+v.token+"/?tree=1", nil))
+	if treeRec.Code != http.StatusOK || !strings.Contains(treeRec.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("root ?tree=1 failed: status=%d type=%q", treeRec.Code, treeRec.Header().Get("Content-Type"))
+	}
+	var listing struct {
+		Paths    []string `json:"paths"`
+		Unloaded []string `json:"unloaded_directories"`
+	}
+	if err := json.Unmarshal(treeRec.Body.Bytes(), &listing); err != nil {
+		t.Fatalf("unmarshal ?tree=1: %v", err)
+	}
+	if !slices.Contains(listing.Paths, "site/") || !slices.Contains(listing.Unloaded, "site/") || !slices.Contains(listing.Paths, "README.md") {
+		t.Fatalf("unexpected ?tree=1 listing: %+v", listing)
+	}
+	if slices.Contains(listing.Paths, "escape-link.txt") {
+		t.Fatalf("?tree=1 exposed symlink: %+v", listing.Paths)
+	}
+
+	subRec := httptest.NewRecorder()
+	s.ServeViewerContent(subRec, httptest.NewRequest(http.MethodGet, "/viewer/"+v.token+"/?tree=1&sub=site/assets", nil))
+	if subRec.Code != http.StatusOK {
+		t.Fatalf("sub ?tree=1 failed: status=%d", subRec.Code)
+	}
+	var subListing struct {
+		Paths []string `json:"paths"`
+	}
+	if err := json.Unmarshal(subRec.Body.Bytes(), &subListing); err != nil || !slices.Contains(subListing.Paths, "site/assets/dot.svg") {
+		t.Fatalf("unexpected sub ?tree=1 listing: %+v (err=%v)", subListing, err)
 	}
 
 	// Closing the viewer revokes its capability token immediately.

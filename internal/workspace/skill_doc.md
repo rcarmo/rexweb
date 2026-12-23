@@ -1,6 +1,6 @@
 ---
 name: rexweb
-description: Open and update HTML, 3D STL and STEP/IGES CAD models, interactive Three.js visualisations, images, SVG, video, audio, PDF and directory viewer panes in the current rexweb session.
+description: Open and update HTML, Markdown (with Pele Mermaid diagrams and Pierre syntax highlighting), Pierre file trees, 3D STL and STEP/IGES CAD models, interactive Three.js visualisations, images, SVG, video, audio, PDF and directory viewer panes in the current rexweb session.
 ---
 <!-- managed-by: rexweb -->
 
@@ -20,6 +20,8 @@ Use `rexweb view` to display any browser-renderable workspace file (HTML with re
 
 ```sh
 # Split a viewer pane to the right of your terminal
+rexweb view README.md
+rexweb view . --tree
 rexweb view report.html
 
 # View a STEP/IGES CAD model or binary/ASCII 3D STL mesh directly

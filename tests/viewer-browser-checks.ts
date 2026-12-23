@@ -211,6 +211,25 @@ ENDSEC;
 END-ISO-10303-21;
 `,
   );
+  await mkdir(join(work, "docs"), { recursive: true, mode: 0o700 });
+  await writeFile(
+    join(work, "docs", "guide.md"),
+    [
+      "# Architecture Guide",
+      "",
+      "![Shape](../site/assets/shape.svg)",
+      "",
+      "```ts",
+      "export const listenPort: number = 8080;",
+      "```",
+      "",
+      "```mermaid",
+      "flowchart LR",
+      "  Tree[Pierre FileTree] --> Preview[Sibling Viewer]",
+      "```",
+      "",
+    ].join("\n"),
+  );
   await mkdir(join(work, "cad", "scene"), { recursive: true, mode: 0o700 });
   await writeFile(
     join(work, "cad", "scene", "index.html"),
@@ -673,6 +692,103 @@ END-ISO-10303-21;
     } finally {
       await lanApp.stop(true);
     }
+
+    // 6c. Pierre File Browser (@pierre/trees) expands folders on demand and opens/reuses a sibling viewer block
+    // for Markdown (with Pele Mermaid SVG + Pierre syntax highlighting) and 3D STEP models.
+    await viewerPage.locator(".webterm-terminal").click();
+    await viewerPage.keyboard.insertText(
+      "rexweb view . --tree --reuse --no-focus",
+    );
+    await viewerPage.keyboard.press("Enter");
+    const treeBlockId = await viewerPage
+      .locator(".pane.-viewer")
+      .first()
+      .getAttribute("data-block");
+    assert(treeBlockId, "missing file browser block ID");
+
+    await viewerPage.waitForFunction(() => {
+      const host = document.querySelector(
+        ".viewer-stage.-tree file-tree-container",
+      );
+      return !!host?.shadowRoot?.querySelector(
+        'button[data-type="item"][data-item-path="docs/"]',
+      );
+    });
+
+    // Click docs/ folder inside shadow DOM to trigger loadOnExpand (?tree=1&sub=docs/).
+    await viewerPage.evaluate(() => {
+      const host = document.querySelector(
+        ".viewer-stage.-tree file-tree-container",
+      )!;
+      host
+        .shadowRoot!.querySelector<HTMLButtonElement>(
+          'button[data-type="item"][data-item-path="docs/"]',
+        )!
+        .click();
+    });
+    await viewerPage.waitForFunction(() => {
+      const host = document.querySelector(
+        ".viewer-stage.-tree file-tree-container",
+      );
+      return !!host?.shadowRoot?.querySelector(
+        'button[data-type="item"][data-item-path="docs/guide.md"]',
+      );
+    });
+
+    // Click docs/guide.md in the file browser -> automatically splits a sibling viewer block!
+    await viewerPage.evaluate(() => {
+      const host = document.querySelector(
+        ".viewer-stage.-tree file-tree-container",
+      )!;
+      host
+        .shadowRoot!.querySelector<HTMLButtonElement>(
+          'button[data-type="item"][data-item-path="docs/guide.md"]',
+        )!
+        .click();
+    });
+
+    await viewerPage.waitForFunction(() => {
+      const panes = document.querySelectorAll(".pane.-viewer");
+      if (panes.length !== 2) return false;
+      const mdDoc = document.querySelector(".markdown-document");
+      const mermaidSvg = mdDoc?.querySelector('[data-markdown="mermaid"] svg');
+      const codeSpan = mdDoc?.querySelector(
+        '[data-markdown="code-block"] code [style]',
+      );
+      const img = mdDoc?.querySelector<HTMLImageElement>("img");
+      return !!mermaidSvg && !!codeSpan && !!img && img.naturalWidth === 32;
+    });
+
+    // Click pin.step in the file browser -> reuses the existing sibling viewer block in place!
+    await viewerPage.evaluate(() => {
+      const host = document.querySelector(
+        ".viewer-stage.-tree file-tree-container",
+      )!;
+      host
+        .shadowRoot!.querySelector<HTMLButtonElement>(
+          'button[data-type="item"][data-item-path="pin.step"]',
+        )!
+        .click();
+    });
+    await viewerPage.waitForFunction(() => {
+      const panes = document.querySelectorAll(".pane.-viewer");
+      const stage = document.querySelector<HTMLElement>(".viewer-stage.-stl");
+      return (
+        panes.length === 2 &&
+        stage?.dataset.solids === "1" &&
+        Number(stage.dataset.renderedFrames ?? "0") >= 1
+      );
+    });
+
+    // Close the sibling preview pane so only the original viewer block remains for step 7.
+    const siblingCloseBtn = viewerPage.locator(
+      `.pane.-viewer:not([data-block="${treeBlockId}"]) [aria-label="Close pane"]`,
+    );
+    await siblingCloseBtn.click();
+    await viewerPage.locator("#action-submit").click();
+    await viewerPage.waitForFunction(
+      () => document.querySelectorAll(".pane.-viewer").length === 1,
+    );
 
     // 7. Closing the viewer pane revokes its capability URL immediately (404).
     await viewerPage.locator('.pane.-viewer [aria-label="Close pane"]').click();

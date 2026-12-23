@@ -60,13 +60,17 @@ cannot disconnect a native Rex viewer.
 
 ## Viewer panes
 
-Open HTML pages (including relative CSS, scripts and images), `.step`/`.stp` and
-`.iges`/`.igs` B-Rep CAD models, binary or ASCII
+Open HTML pages (including relative CSS, scripts and images), Markdown documents
+(with Mermaid SVG diagrams via Pele, TeX math and Pierre syntax highlighting),
+`.step`/`.stp` and `.iges`/`.igs` B-Rep CAD models, binary or ASCII
 3D `.stl` meshes, PNG/JPEG/WebP/GIF/AVIF images, SVG diagrams, MP4/WebM/Ogg
-video and audio, PDFs, or workspace directories in a viewer pane
-(`io.github.rcarmo.rexweb.viewer.view`):
+video and audio, PDFs, or an interactive Pierre file tree (`--tree` or any
+directory without `index.html`, clicking files to preview them in another pane)
+in a viewer pane (`io.github.rcarmo.rexweb.viewer.view`):
 
 ```sh
+rexweb view README.md
+rexweb view . --tree
 rexweb view report.html
 rexweb view assembly.step
 rexweb view part.stl

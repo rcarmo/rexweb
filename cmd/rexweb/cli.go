@@ -292,16 +292,17 @@ func runViewCommand(rawArgs []string) error {
 		reuse    = fs.Bool("reuse", false, "reuse an existing viewer pane in the active tab")
 		noFocus  = fs.Bool("no-focus", false, "keep current focus")
 		noWatch  = fs.Bool("no-watch", false, "disable automatic file reload")
+		asTree   = fs.Bool("tree", false, "open directory as interactive file tree")
 		asJSON   = fs.Bool("json", false, "print JSON result")
 		showHelp = fs.Bool("help", false, "show help")
 		shortH   = fs.Bool("h", false, "show help")
 	)
 	if err := fs.Parse(flagArgs); err != nil || *showHelp || *shortH || len(pos) != 1 {
 		if *showHelp || *shortH {
-			fmt.Fprintln(os.Stdout, "Usage: rexweb view <path-or-url> [--split right|left|above|below] [--ratio PCT] [--tab [NAME]] [-b BLOCK] [--reuse] [--label TEXT] [--no-focus] [--no-watch] [--json]")
+			fmt.Fprintln(os.Stdout, "Usage: rexweb view <path-or-url> [--split right|left|above|below] [--ratio PCT] [--tab [NAME]] [-b BLOCK] [--reuse] [--tree] [--label TEXT] [--no-focus] [--no-watch] [--json]")
 			return nil
 		}
-		return errors.New("usage: rexweb view <path-or-url> [--split right|left|above|below] [--ratio PCT] [--tab [NAME]] [-b BLOCK] [--reuse] [--label TEXT] [--no-focus] [--no-watch] [--json]")
+		return errors.New("usage: rexweb view <path-or-url> [--split right|left|above|below] [--ratio PCT] [--tab [NAME]] [-b BLOCK] [--reuse] [--tree] [--label TEXT] [--no-focus] [--no-watch] [--json]")
 	}
 	target := pos[0]
 	targetBlock := *block
@@ -319,6 +320,9 @@ func runViewCommand(rawArgs []string) error {
 	}
 	watch := !*noWatch
 	opts := map[string]any{"watch": watch}
+	if *asTree {
+		opts["tree"] = true
+	}
 	if isURL {
 		opts["url"] = target
 	} else {

@@ -970,3 +970,319 @@ button.primary.danger:not(:disabled):hover {
 .window-tab[data-pane-drop="after"] {
   box-shadow: inset -3px 0 0 var(--splitter-line);
 }
+
+/* Markdown + Pele Mermaid + Pierre syntax highlighting & Pierre File Tree */
+.viewer-stage.-markdown {
+  display: block;
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 20px 24px 32px;
+  overflow: auto;
+  color: var(--text);
+}
+.markdown-document {
+  max-width: 78ch;
+  margin: 0 auto;
+  font: 14px/1.68 var(--sans, system-ui, sans-serif);
+  color: var(--text);
+  --pele-bg: var(--surface);
+  --pele-fg: var(--text);
+  --pele-muted: var(--muted);
+  --pele-line: var(--muted);
+  --pele-surface: var(--raised);
+  --pele-surface-alt: var(--chrome);
+  --pele-border: var(--line);
+  --pele-accent: var(--accent);
+  --pele-font: var(--sans, system-ui, sans-serif);
+  --pele-radius: 6px;
+}
+.markdown-document [data-markdown="root"] {
+  line-height: 1.68;
+  overflow-wrap: anywhere;
+}
+.markdown-document [data-markdown="root"] > :first-child {
+  margin-top: 0;
+}
+.markdown-document [data-markdown="root"] > :last-child {
+  margin-bottom: 0;
+}
+.markdown-document
+  [data-markdown="root"]
+  :where(p, ul, ol, blockquote, table, [data-markdown="code-block"]) {
+  margin-block: 1em;
+}
+.markdown-document [data-markdown="root"] :is(h1, h2, h3, h4, h5, h6) {
+  font-weight: 600;
+  line-height: 1.28;
+  margin-block: 1.4em 0.55em;
+  color: var(--text);
+}
+.markdown-document [data-markdown="h1"] {
+  font-size: 1.75em;
+  letter-spacing: -0.025em;
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid var(--line);
+}
+.markdown-document [data-markdown="h2"] {
+  font-size: 1.38em;
+  letter-spacing: -0.02em;
+  padding-bottom: 0.2em;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+.markdown-document [data-markdown="h3"] {
+  font-size: 1.15em;
+}
+.markdown-document [data-markdown="ul"] {
+  list-style: disc;
+  padding-inline-start: 1.5em;
+}
+.markdown-document [data-markdown="ol"] {
+  list-style: decimal;
+  padding-inline-start: 1.5em;
+}
+.markdown-document [data-markdown="li"] > :is(ul, ol, p) {
+  margin-block: 0.3em;
+}
+.markdown-document [data-markdown="a"] {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.markdown-document [data-markdown="blockquote"] {
+  border-inline-start: 3px solid var(--accent);
+  padding-inline-start: 1em;
+  color: var(--muted);
+}
+.markdown-document [data-markdown="table"] {
+  display: block;
+  overflow: auto;
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+.markdown-document [data-markdown="root"] :is(th, td) {
+  border: 1px solid var(--line);
+  padding: 0.45em 0.85em;
+}
+.markdown-document [data-markdown="th"] {
+  font-weight: 600;
+  background: var(--raised);
+}
+.markdown-document [data-markdown="code"] {
+  font-family: var(--mono, "FiraCode Nerd Font", ui-monospace, monospace);
+  font-size: 0.88em;
+  background: var(--raised);
+  border: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+  padding: 0.12em 0.36em;
+  border-radius: 4px;
+}
+.markdown-document [data-markdown="code-block"] {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--chrome);
+}
+.markdown-document [data-markdown="code-header"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  font: 11px/1.3 var(--mono, "FiraCode Nerd Font", ui-monospace, monospace);
+  color: var(--muted);
+  background: var(--raised);
+  border-bottom: 1px solid var(--line);
+}
+.markdown-document [data-markdown="code-header"] button {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 5px;
+  padding: 2px 8px;
+  font: inherit;
+  cursor: pointer;
+}
+.markdown-document [data-markdown="code-header"] button:hover {
+  border-color: var(--accent);
+}
+.markdown-document [data-markdown="code-block"] pre {
+  display: flex;
+  gap: 14px;
+  overflow: auto;
+  margin: 0;
+  padding: 12px 14px;
+  font: 12.5px/1.62 var(--mono, "FiraCode Nerd Font", ui-monospace, monospace);
+  max-height: 32rem;
+  tab-size: 2;
+}
+.markdown-document [data-markdown="code-block"] pre code {
+  display: block;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  font: inherit;
+  white-space: pre;
+}
+.markdown-document [data-markdown="code-block"] [data-markdown="code-lines"] {
+  display: block;
+}
+.markdown-document [data-markdown="line-numbers"] {
+  white-space: pre;
+  text-align: right;
+  color: var(--muted);
+  opacity: 0.55;
+  user-select: none;
+}
+.markdown-document [data-markdown="mermaid"] {
+  display: flex;
+  justify-content: safe center;
+  overflow-x: auto;
+  padding: 14px;
+  background: var(--surface);
+}
+.markdown-document [data-markdown="mermaid"] svg {
+  max-width: 100%;
+  height: auto;
+}
+.markdown-document [data-markdown="img"] {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+.markdown-document :is([data-markdown="math"], [data-markdown="math-display"]) {
+  font-size: 1.2em;
+}
+.markdown-document [data-markdown="math-display"] {
+  display: block;
+  overflow-x: auto;
+  box-sizing: content-box;
+  padding-block: 0.5em;
+}
+
+.viewer-stage.-code {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 0;
+  overflow: auto;
+}
+.pierre-code-surface {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  width: 100%;
+  background: var(--chrome);
+}
+.pierre-code-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  background: var(--raised);
+  border-bottom: 1px solid var(--line);
+  font: 11px/1.3 var(--mono, "FiraCode Nerd Font", ui-monospace, monospace);
+  color: var(--muted);
+}
+.pierre-code-copy {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 5px;
+  padding: 2px 8px;
+  font: inherit;
+  cursor: pointer;
+}
+.pierre-code-copy:hover {
+  border-color: var(--accent);
+}
+.pierre-code-pre {
+  display: flex;
+  gap: 14px;
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  flex: 1;
+  font: 12.5px/1.62 var(--mono, "FiraCode Nerd Font", ui-monospace, monospace);
+  tab-size: 2;
+}
+.pierre-code-gutter {
+  white-space: pre;
+  text-align: right;
+  color: var(--muted);
+  opacity: 0.55;
+  user-select: none;
+}
+.pierre-code-body {
+  display: block;
+  white-space: pre;
+  font: inherit;
+}
+
+.viewer-stage.-tree {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 0;
+  overflow: hidden;
+}
+.pierre-tree-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--raised);
+  border-bottom: 1px solid var(--line);
+  flex: 0 0 auto;
+}
+.pierre-tree-search {
+  flex: 1 1 120px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: 12px/1.2 var(--sans, system-ui, sans-serif);
+}
+.pierre-tree-search:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.pierre-tree-target {
+  flex: 0 1 168px;
+  min-width: 96px;
+  max-width: 200px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: 11.5px/1.2 var(--sans, system-ui, sans-serif);
+}
+.pierre-tree-target:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.pierre-tree-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  display: flex;
+}
+.pierre-tree-body > file-tree-container {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}

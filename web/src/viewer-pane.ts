@@ -1,9 +1,24 @@
-import {
-  mountStepViewer,
-  mountStlViewer,
-  type StlViewerHandle,
-} from "./stl-viewer";
+import type { ViewerBlockBridge, ViewerStageHandle } from "./pierre-viewers";
+import { mountStepViewer, mountStlViewer } from "./stl-viewer";
 import type { ViewerMetadata } from "./workspace-state";
+
+type PierreViewersModule = typeof import("./pierre-viewers");
+
+let pierreModulePromise: Promise<PierreViewersModule> | undefined;
+
+function loadPierreViewers(): Promise<PierreViewersModule> {
+  if (!pierreModulePromise) {
+    const modUrl = new URL("static/js/pierre-viewers.js", document.baseURI)
+      .href;
+    pierreModulePromise = (
+      import(modUrl) as Promise<PierreViewersModule>
+    ).catch((err) => {
+      pierreModulePromise = undefined;
+      throw err;
+    });
+  }
+  return pierreModulePromise;
+}
 
 export class WebViewer {
   private lastKey = "";
@@ -11,13 +26,15 @@ export class WebViewer {
   private imageFit: "fit" | "actual" = "fit";
   private dimensionLabel = "";
   private currentMeta?: ViewerMetadata;
-  private stlHandle?: StlViewerHandle;
+  private stageHandle?: ViewerStageHandle;
+  private renderToken = 0;
   private paneVisible = true;
 
   constructor(
     private readonly container: HTMLElement,
     private readonly badgeEl: HTMLElement,
     private readonly zoomModeBtn: HTMLButtonElement,
+    private readonly bridge?: ViewerBlockBridge,
   ) {
     this.container.tabIndex = -1;
     this.zoomModeBtn.addEventListener("click", () => {
@@ -37,7 +54,11 @@ export class WebViewer {
   setVisible(visible: boolean): void {
     if (this.paneVisible === visible) return;
     this.paneVisible = visible;
-    this.stlHandle?.setVisible(visible);
+    this.stageHandle?.setVisible(visible);
+  }
+
+  refreshTargets(): void {
+    this.stageHandle?.refreshTargets?.();
   }
 
   bumpLocalReload(): void {
@@ -68,8 +89,9 @@ export class WebViewer {
   }
 
   dispose(): void {
-    this.stlHandle?.dispose();
-    this.stlHandle = undefined;
+    this.renderToken++;
+    this.stageHandle?.dispose();
+    this.stageHandle = undefined;
     this.container.replaceChildren();
   }
 
@@ -88,10 +110,16 @@ export class WebViewer {
   private shortKind(meta: ViewerMetadata): string {
     if (meta.status !== "ready") return meta.status;
     if (meta.kind === "url") return "URL";
-    if (meta.kind === "directory") return "DIR";
+    if (meta.kind === "directory") return "TREE";
+    if (meta.kind === "markdown") return "MD";
     if (meta.kind === "stl") return "STL";
     if (meta.kind === "step") {
       return meta.mime === "model/iges" ? "IGES" : "STEP";
+    }
+    if (meta.kind === "text") {
+      const p = (meta.entry_path ?? meta.path ?? "").toLowerCase();
+      if (p.endsWith(".txt") || p.endsWith(".log")) return "TXT";
+      return "CODE";
     }
     const sub = meta.mime.split(";")[0]?.split("/")[1] ?? meta.kind;
     if (sub === "svg+xml") return "SVG";
@@ -138,8 +166,14 @@ export class WebViewer {
 
   private render(meta: ViewerMetadata, force: boolean): void {
     if (force) this.lastKey = "";
-    this.stlHandle?.dispose();
-    this.stlHandle = undefined;
+    const token = ++this.renderToken;
+    const prevScrollEl = this.container.querySelector<HTMLElement>(
+      ".viewer-stage.-markdown, .viewer-stage.-code",
+    );
+    const savedScrollTop = prevScrollEl?.scrollTop ?? 0;
+
+    this.stageHandle?.dispose();
+    this.stageHandle = undefined;
     this.container.replaceChildren();
 
     if (meta.status !== "ready") {
@@ -161,11 +195,85 @@ export class WebViewer {
 
     if (meta.kind === "stl" || meta.kind === "step") {
       const mount = meta.kind === "step" ? mountStepViewer : mountStlViewer;
-      this.stlHandle = mount(this.container, src, (summary) => {
+      this.stageHandle = mount(this.container, src, (summary) => {
         this.dimensionLabel = summary;
         if (this.currentMeta === meta) this.updateBadge(meta);
       });
-      this.stlHandle.setVisible(this.paneVisible);
+      this.stageHandle.setVisible(this.paneVisible);
+      return;
+    }
+
+    if (
+      meta.kind === "markdown" ||
+      meta.kind === "directory" ||
+      (meta.kind === "text" && (meta.size ?? 0) <= 2 * 1024 * 1024)
+    ) {
+      const placeholder = document.createElement("div");
+      placeholder.className = "viewer-stage";
+      const msg = document.createElement("div");
+      msg.className = "stl-loading";
+      msg.textContent = "Loading viewer…";
+      placeholder.append(msg);
+      this.container.append(placeholder);
+
+      void loadPierreViewers()
+        .then((mod) => {
+          if (this.renderToken !== token) return;
+          this.container.replaceChildren();
+          const onSummary = (summary: string) => {
+            this.dimensionLabel = summary;
+            if (this.currentMeta === meta) this.updateBadge(meta);
+          };
+          if (meta.kind === "markdown") {
+            this.stageHandle = mod.mountMarkdownViewer(
+              this.container,
+              src,
+              meta.entry_path ?? meta.path ?? "",
+              (summary) => {
+                onSummary(summary);
+                if (savedScrollTop > 0) {
+                  const nextScroll = this.container.querySelector<HTMLElement>(
+                    ".viewer-stage.-markdown",
+                  );
+                  if (nextScroll) nextScroll.scrollTop = savedScrollTop;
+                }
+              },
+              this.bridge,
+            );
+          } else if (meta.kind === "directory") {
+            const noopBridge: ViewerBlockBridge = {
+              getTargetCandidates: () => [],
+              openInOtherBlock: () => {},
+            };
+            this.stageHandle = mod.mountFileTreeViewer(
+              this.container,
+              src,
+              meta.path ?? ".",
+              onSummary,
+              this.bridge ?? noopBridge,
+            );
+          } else {
+            this.stageHandle = mod.mountCodeViewer(
+              this.container,
+              src,
+              meta.entry_path ?? meta.path ?? "",
+              (summary) => {
+                onSummary(summary);
+                if (savedScrollTop > 0) {
+                  const nextScroll = this.container.querySelector<HTMLElement>(
+                    ".viewer-stage.-code",
+                  );
+                  if (nextScroll) nextScroll.scrollTop = savedScrollTop;
+                }
+              },
+            );
+          }
+          this.stageHandle.setVisible(this.paneVisible);
+        })
+        .catch((err) => {
+          if (this.renderToken !== token) return;
+          msg.textContent = `Could not load viewer: ${err instanceof Error ? err.message : String(err)}`;
+        });
       return;
     }
 

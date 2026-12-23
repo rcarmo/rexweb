@@ -250,6 +250,7 @@ type action struct {
 	URL            string  `json:"url"`
 	Title          string  `json:"title"`
 	Watch          *bool   `json:"watch"`
+	Tree           *bool   `json:"tree"`
 	SandboxCaller  bool    `json:"-"`
 }
 
@@ -291,6 +292,7 @@ func (s *Store) startNewBlockLocked(item *session, a action) (string, string, er
 			URL:   a.URL,
 			Title: a.Title,
 			Watch: a.Watch,
+			Tree:  a.Tree,
 		}, a.SandboxCaller)
 		if err != nil {
 			return "", "", err
@@ -344,6 +346,7 @@ func (s *Store) mutateLocked(a action) (fields, error) {
 			URL:           a.URL,
 			Title:         a.Title,
 			Watch:         a.Watch,
+			Tree:          a.Tree,
 			SandboxCaller: a.SandboxCaller,
 		})
 		if err != nil {
@@ -399,6 +402,7 @@ func (s *Store) mutateLocked(a action) (fields, error) {
 				URL:   a.URL,
 				Title: a.Title,
 				Watch: a.Watch,
+				Tree:  a.Tree,
 			}, a.SandboxCaller, s.viewerPolicyLocked(), root); err != nil {
 				return nil, err
 			}
@@ -453,6 +457,7 @@ func (s *Store) mutateLocked(a action) (fields, error) {
 			URL:           a.URL,
 			Title:         a.Title,
 			Watch:         a.Watch,
+			Tree:          a.Tree,
 			SandboxCaller: a.SandboxCaller,
 		})
 	case "reload-viewer":

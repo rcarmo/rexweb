@@ -10,11 +10,13 @@ import {
   type WorkspaceTheme,
 } from "./themes";
 import { WebTerminal } from "./webterm/terminal";
+import type { ViewerBlockBridge } from "./pierre-viewers";
 import { WebViewer } from "./viewer-pane";
 import { bindWorkspaceViewport } from "./viewport";
 import { previewSplit, type Layout, type Rect } from "./layout";
 import {
   VIEWER_CREATOR,
+  VIEWER_FLAVOR,
   parseWorkspace,
   type Block,
   type Session,
@@ -519,6 +521,7 @@ function updateMetadata(next: View) {
     const pane = panes.get(id);
     if (!pane?.viewer) continue;
     pane.viewer.update(metadata);
+    pane.viewer.refreshTargets();
     const label = pane.element.querySelector<HTMLElement>(".pane-label");
     if (label) {
       const title = metadata.title || "Viewer";
@@ -903,7 +906,69 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
       viewport.className = "viewer-viewport";
       element.append(header, viewport);
       workspace.append(element);
-      const viewer = new WebViewer(viewport, badge, zoomModeBtn!);
+      const bridge: ViewerBlockBridge = {
+        getTargetCandidates: () => {
+          const win = view?.windows.find((w) =>
+            w.layers.some((l) => l.blocks.some((b) => b.block_id === id)),
+          );
+          if (!win) return [];
+          const out: { id: string; label: string }[] = [];
+          for (const layer of win.layers) {
+            for (const b of layer.blocks) {
+              if (b.block_id === id || b.creator_name !== VIEWER_CREATOR)
+                continue;
+              const bMeta = view?.viewer_metadata?.[b.block_id];
+              if (bMeta?.kind === "directory") continue;
+              out.push({
+                id: b.block_id,
+                label: bMeta?.title || b.label || "Viewer",
+              });
+            }
+          }
+          return out;
+        },
+        openInOtherBlock: (targetPath, mode, explicitTargetBlockId) => {
+          if (mode === "tab") {
+            const base =
+              targetPath.split("/").filter(Boolean).pop() || "Viewer";
+            void act("open-viewer", {
+              path: targetPath,
+              window_label: base,
+              focus: true,
+            });
+            return;
+          }
+          if (mode === "auto") {
+            const candidates = bridge.getTargetCandidates();
+            const chosen = explicitTargetBlockId
+              ? candidates.find((c) => c.id === explicitTargetBlockId)?.id
+              : candidates[0]?.id;
+            if (chosen) {
+              void act("open-viewer", {
+                block: chosen,
+                path: targetPath,
+                focus: false,
+              });
+              return;
+            }
+          }
+          void act("split", {
+            block: id,
+            flavor: VIEWER_FLAVOR,
+            direction: "horizontal",
+            path: targetPath,
+            focus: false,
+          });
+        },
+        openInCurrentBlock: (targetPath) => {
+          void act("open-viewer", {
+            block: id,
+            path: targetPath,
+            focus: false,
+          });
+        },
+      };
+      const viewer = new WebViewer(viewport, badge, zoomModeBtn!, bridge);
       pane = { element, bell, zoom, kind: "viewer", viewer };
       panes.set(id, pane);
       const initialMeta = view?.viewer_metadata?.[id];
@@ -958,6 +1023,7 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
     pane.element.querySelector(".pane-label")!.textContent =
       meta?.title || block.label || "Viewer";
     if (meta) pane.viewer?.update(meta);
+    pane.viewer?.refreshTargets();
   } else {
     pane.element.querySelector(".pane-label")!.textContent =
       block.label || "Shell";
@@ -1538,6 +1604,18 @@ function renderChooser() {
               label: "Open viewer…",
               glyph: "viewer",
               run: () => runCommand("open-viewer"),
+            },
+            {
+              label: "Open file browser",
+              glyph: "viewer",
+              run: () => {
+                chooser.close();
+                void act("open-viewer", {
+                  path: ".",
+                  tree: true,
+                  title: "Files",
+                });
+              },
             },
             ...(panes.get(activeWindow?.focused_block_id ?? "")?.kind ===
             "viewer"
