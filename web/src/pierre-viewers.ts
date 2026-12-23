@@ -10,7 +10,7 @@ import {
 } from "@pierre/highlights/core";
 import pierreDark from "@pierre/highlights/themes/pierre-dark";
 import pierreLight from "@pierre/highlights/themes/pierre-light";
-import { FileTree, themeToTreeStyles } from "@pierre/trees";
+import { FileTree, type FileTreeIconConfig } from "@pierre/trees";
 import {
   createDomRenderer,
   createHtmlRenderer,
@@ -494,6 +494,341 @@ export function parentDirectoryViewerPath(baseDir: string): string | null {
   return parts.length === 0 ? "." : parts.join("/");
 }
 
+export type TreeItemVisualKind =
+  | "folder"
+  | "cad"
+  | "markdown"
+  | "code"
+  | "config"
+  | "web"
+  | "image"
+  | "pdf"
+  | "media"
+  | "file";
+
+const CAD_EXTS = [
+  "stl",
+  "step",
+  "stp",
+  "p21",
+  "iges",
+  "igs",
+  "obj",
+  "glb",
+  "gltf",
+  "ply",
+] as const;
+const MARKDOWN_EXTS = ["md", "markdown", "mdown", "mkd", "mdx"] as const;
+const CODE_EXTS = [
+  "ts",
+  "tsx",
+  "mts",
+  "cts",
+  "js",
+  "jsx",
+  "mjs",
+  "cjs",
+  "go",
+  "rs",
+  "py",
+  "c",
+  "h",
+  "cc",
+  "cpp",
+  "cxx",
+  "hpp",
+  "java",
+  "kt",
+  "swift",
+  "rb",
+  "php",
+  "lua",
+  "zig",
+  "sh",
+  "bash",
+  "zsh",
+  "fish",
+  "sql",
+  "graphql",
+  "gql",
+  "proto",
+  "mk",
+] as const;
+const CONFIG_EXTS = [
+  "json",
+  "jsonc",
+  "yaml",
+  "yml",
+  "toml",
+  "ini",
+  "conf",
+  "cfg",
+  "env",
+  "lock",
+  "xml",
+] as const;
+const WEB_EXTS = ["html", "htm", "xhtml", "css", "scss", "less"] as const;
+const IMAGE_EXTS = [
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "avif",
+  "svg",
+  "bmp",
+  "ico",
+] as const;
+const PDF_EXTS = ["pdf"] as const;
+const MEDIA_EXTS = [
+  "mp4",
+  "m4v",
+  "webm",
+  "ogv",
+  "mov",
+  "mp3",
+  "wav",
+  "ogg",
+  "flac",
+  "m4a",
+  "aac",
+] as const;
+
+const CODE_FILENAMES = [
+  "makefile",
+  "gnumakefile",
+  "dockerfile",
+  "containerfile",
+  "justfile",
+] as const;
+const CONFIG_FILENAMES = [
+  ".gitignore",
+  ".gitattributes",
+  ".editorconfig",
+  ".env",
+] as const;
+
+const EXT_KIND_MAP = new Map<string, TreeItemVisualKind>();
+for (const ext of CAD_EXTS) EXT_KIND_MAP.set(ext, "cad");
+for (const ext of MARKDOWN_EXTS) EXT_KIND_MAP.set(ext, "markdown");
+for (const ext of CODE_EXTS) EXT_KIND_MAP.set(ext, "code");
+for (const ext of CONFIG_EXTS) EXT_KIND_MAP.set(ext, "config");
+for (const ext of WEB_EXTS) EXT_KIND_MAP.set(ext, "web");
+for (const ext of IMAGE_EXTS) EXT_KIND_MAP.set(ext, "image");
+for (const ext of PDF_EXTS) EXT_KIND_MAP.set(ext, "pdf");
+for (const ext of MEDIA_EXTS) EXT_KIND_MAP.set(ext, "media");
+
+const FILENAME_KIND_MAP = new Map<string, TreeItemVisualKind>();
+for (const name of CODE_FILENAMES) FILENAME_KIND_MAP.set(name, "code");
+for (const name of CONFIG_FILENAMES) FILENAME_KIND_MAP.set(name, "config");
+
+const ROW_KIND_ATTRS: Readonly<
+  Record<TreeItemVisualKind, { readonly "data-rex-kind": TreeItemVisualKind }>
+> = {
+  folder: Object.freeze({ "data-rex-kind": "folder" }),
+  cad: Object.freeze({ "data-rex-kind": "cad" }),
+  markdown: Object.freeze({ "data-rex-kind": "markdown" }),
+  code: Object.freeze({ "data-rex-kind": "code" }),
+  config: Object.freeze({ "data-rex-kind": "config" }),
+  web: Object.freeze({ "data-rex-kind": "web" }),
+  image: Object.freeze({ "data-rex-kind": "image" }),
+  pdf: Object.freeze({ "data-rex-kind": "pdf" }),
+  media: Object.freeze({ "data-rex-kind": "media" }),
+  file: Object.freeze({ "data-rex-kind": "file" }),
+};
+
+export function classifyTreeItemKind(
+  itemPath: string,
+  isDirectory: boolean,
+): TreeItemVisualKind {
+  if (isDirectory) return "folder";
+  const clean = itemPath.endsWith("/") ? itemPath.slice(0, -1) : itemPath;
+  const base = clean.slice(clean.lastIndexOf("/") + 1).toLowerCase();
+  const byName = FILENAME_KIND_MAP.get(base);
+  if (byName) return byName;
+  const dot = base.lastIndexOf(".");
+  if (dot >= 0) {
+    const byExt = EXT_KIND_MAP.get(base.slice(dot + 1));
+    if (byExt) return byExt;
+  }
+  return "file";
+}
+
+const REX_TREE_ICON_SPRITE = `<svg data-icon-sprite aria-hidden="true" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden">
+  <symbol id="rex-tree-folder" viewBox="0 0 24 24">
+    <path d="M3 6.5A2 2 0 0 1 5 4.5h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-11Z"/>
+  </symbol>
+  <symbol id="rex-tree-folder-open" viewBox="0 0 24 24">
+    <path d="M3 18.5V6.5a2 2 0 0 1 2-2h3.8l2 2H19a2 2 0 0 1 2 2v2H6.2a2 2 0 0 0-1.9 1.37L3 18.5Zm0 0h15.6a2 2 0 0 0 1.9-1.37l1.2-4.63H6.2"/>
+  </symbol>
+  <symbol id="rex-tree-cad" viewBox="0 0 24 24">
+    <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/>
+    <path d="m12 12 8-4.5M12 12v9M12 12 4 7.5"/>
+  </symbol>
+  <symbol id="rex-tree-markdown" viewBox="0 0 24 24">
+    <rect x="3" y="5" width="18" height="14" rx="2"/>
+    <path d="M6.5 15V9l2.5 3 2.5-3v6M16.5 9v6m-2-2 2 2 2-2"/>
+  </symbol>
+  <symbol id="rex-tree-code" viewBox="0 0 24 24">
+    <path d="m8 8-4 4 4 4m8-8 4 4-4 4m-2-12-4 16"/>
+  </symbol>
+  <symbol id="rex-tree-config" viewBox="0 0 24 24">
+    <path d="M8 4H6.5A2.5 2.5 0 0 0 4 6.5v3A2.5 2.5 0 0 1 1.5 12 2.5 2.5 0 0 1 4 14.5v3A2.5 2.5 0 0 0 6.5 20H8m8-16h1.5A2.5 2.5 0 0 1 20 6.5v3a2.5 2.5 0 0 0 2.5 2.5 2.5 2.5 0 0 0-2.5 2.5v3a2.5 2.5 0 0 1-2.5 2.5H16"/>
+  </symbol>
+  <symbol id="rex-tree-web" viewBox="0 0 24 24">
+    <rect x="3" y="4" width="18" height="16" rx="2"/>
+    <path d="M3 9h18"/>
+  </symbol>
+  <symbol id="rex-tree-image" viewBox="0 0 24 24">
+    <rect x="3" y="4" width="18" height="16" rx="2"/>
+    <circle cx="8.5" cy="9.5" r="1.5"/>
+    <path d="m21 15-5-5L5 20"/>
+  </symbol>
+  <symbol id="rex-tree-pdf" viewBox="0 0 24 24">
+    <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Z"/>
+    <path d="M14 3v6h6M8 15v-4h2.2a1.5 1.5 0 0 1 0 3H8"/>
+  </symbol>
+  <symbol id="rex-tree-media" viewBox="0 0 24 24">
+    <rect x="3" y="5" width="18" height="14" rx="2"/>
+    <path d="m10 9 6 3-6 3V9Z"/>
+  </symbol>
+  <symbol id="rex-tree-file" viewBox="0 0 24 24">
+    <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Z"/>
+    <path d="M14 3v6h6M8 13h8M8 17h5"/>
+  </symbol>
+  <symbol id="rex-tree-chevron" viewBox="0 0 24 24">
+    <path d="m8 10 4 4 4-4"/>
+  </symbol>
+  <symbol id="rex-tree-lock" viewBox="0 0 24 24">
+    <rect x="5" y="11" width="14" height="10" rx="2"/>
+    <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+  </symbol>
+  <symbol id="rex-tree-dot" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="3"/>
+  </symbol>
+</svg>`;
+
+const ICON_REF = (name: string) =>
+  Object.freeze({ name, viewBox: "0 0 24 24" });
+
+const REX_TREE_ICONS: FileTreeIconConfig = (() => {
+  const byFileExtension: Record<string, { name: string; viewBox: string }> = {};
+  const byFileName: Record<string, { name: string; viewBox: string }> = {};
+  const kindIcon: Record<
+    Exclude<TreeItemVisualKind, "folder">,
+    { name: string; viewBox: string }
+  > = {
+    cad: ICON_REF("rex-tree-cad"),
+    markdown: ICON_REF("rex-tree-markdown"),
+    code: ICON_REF("rex-tree-code"),
+    config: ICON_REF("rex-tree-config"),
+    web: ICON_REF("rex-tree-web"),
+    image: ICON_REF("rex-tree-image"),
+    pdf: ICON_REF("rex-tree-pdf"),
+    media: ICON_REF("rex-tree-media"),
+    file: ICON_REF("rex-tree-file"),
+  };
+  for (const [ext, kind] of EXT_KIND_MAP) {
+    if (kind !== "folder") byFileExtension[ext] = kindIcon[kind];
+  }
+  for (const [name, kind] of FILENAME_KIND_MAP) {
+    if (kind !== "folder") byFileName[name] = kindIcon[kind];
+  }
+  return {
+    set: "none",
+    colored: false,
+    spriteSheet: REX_TREE_ICON_SPRITE,
+    folder: {
+      closed: ICON_REF("rex-tree-folder"),
+      open: ICON_REF("rex-tree-folder-open"),
+    },
+    remap: {
+      "file-tree-icon-file": kindIcon.file,
+      "file-tree-icon-chevron": ICON_REF("rex-tree-chevron"),
+      "file-tree-icon-lock": ICON_REF("rex-tree-lock"),
+      "file-tree-icon-dot": ICON_REF("rex-tree-dot"),
+    },
+    byFileName,
+    byFileExtension,
+  };
+})();
+
+const REX_TREE_SHADOW_CSS = `
+  :host {
+    width: 100%;
+    height: 100%;
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--sans, system-ui, sans-serif);
+    --trees-accent-override: var(--accent);
+    --trees-fg-override: var(--text);
+    --trees-fg-muted-override: var(--muted);
+    --trees-bg-override: var(--surface);
+    --trees-bg-muted-override: var(--hover);
+    --trees-input-bg-override: var(--raised);
+    --trees-border-color-override: var(--line);
+    --trees-indent-guide-bg-override: color-mix(in srgb, var(--line) 85%, var(--muted));
+    --trees-focus-ring-color-override: var(--accent);
+    --trees-search-fg-override: var(--text);
+    --trees-search-bg-override: var(--raised);
+    --trees-scrollbar-thumb-override: color-mix(in srgb, var(--muted) 42%, transparent);
+    --trees-selected-fg-override: var(--text);
+    --trees-selected-bg-override: var(--accent-soft);
+    --trees-selected-focused-border-color-override: var(--accent);
+    --trees-status-added-override: var(--success);
+    --trees-status-untracked-override: var(--success);
+    --trees-status-modified-override: var(--ansi-cyan);
+    --trees-status-renamed-override: var(--warning);
+    --trees-status-deleted-override: var(--danger);
+    --trees-status-ignored-override: var(--muted);
+    --trees-padding-inline-override: 8px;
+  }
+  [data-item-section="icon"],
+  [data-item-section="action"],
+  [data-item-section="lock"] {
+    fill: none;
+    color: var(--muted);
+  }
+  [data-item-section="icon"] svg,
+  [data-item-section="action"] svg,
+  [data-item-section="lock"] svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  [data-rex-kind="folder"] > [data-item-section="icon"] {
+    color: var(--accent);
+  }
+  [data-rex-kind="cad"] > [data-item-section="icon"] {
+    color: var(--ansi-cyan);
+  }
+  [data-rex-kind="markdown"] > [data-item-section="icon"] {
+    color: var(--ansi-blue);
+  }
+  [data-rex-kind="code"] > [data-item-section="icon"] {
+    color: var(--ansi-green);
+  }
+  [data-rex-kind="config"] > [data-item-section="icon"] {
+    color: var(--ansi-yellow);
+  }
+  [data-rex-kind="web"] > [data-item-section="icon"],
+  [data-rex-kind="image"] > [data-item-section="icon"] {
+    color: var(--ansi-magenta);
+  }
+  [data-rex-kind="pdf"] > [data-item-section="icon"],
+  [data-rex-kind="media"] > [data-item-section="icon"] {
+    color: var(--ansi-red);
+  }
+  [data-rex-kind="file"] > [data-item-section="icon"] {
+    color: var(--muted);
+  }
+  [data-type="item"][data-item-selected="true"] > [data-item-section="icon"] {
+    color: var(--accent);
+  }
+`;
+
 export function mountFileTreeViewer(
   container: HTMLElement,
   src: string,
@@ -508,8 +843,8 @@ export function mountFileTreeViewer(
   const stage = document.createElement("div");
   stage.className = "viewer-stage -tree";
 
-  const pathBar = document.createElement("form");
-  pathBar.className = "pierre-tree-pathbar";
+  const navBar = document.createElement("div");
+  navBar.className = "pierre-tree-nav";
 
   const upBtn = document.createElement("button");
   upBtn.type = "button";
@@ -526,38 +861,103 @@ export function mountFileTreeViewer(
     }
   });
 
+  const normalizedDir = baseDir.trim() || ".";
+  const crumbBtn = document.createElement("button");
+  crumbBtn.type = "button";
+  crumbBtn.className = "pierre-tree-crumb";
+  crumbBtn.dataset.path = normalizedDir;
+  crumbBtn.disabled = !bridge.openInCurrentBlock;
+  crumbBtn.title = bridge.openInCurrentBlock
+    ? `Current directory: ${normalizedDir} (click to change path)`
+    : normalizedDir;
+  crumbBtn.setAttribute("aria-label", `Directory ${normalizedDir}`);
+  const crumbIcon = document.createElementNS(
+    "http://www.w3.org/2000/svg",
+    "svg",
+  );
+  crumbIcon.setAttribute("class", "icon");
+  crumbIcon.setAttribute("aria-hidden", "true");
+  const crumbUse = document.createElementNS(
+    "http://www.w3.org/2000/svg",
+    "use",
+  );
+  crumbUse.setAttribute("href", "#icon-folder-tree");
+  crumbIcon.append(crumbUse);
+  const crumbLabel = document.createElement("span");
+  crumbLabel.className = "pierre-tree-crumb-label";
+  crumbLabel.textContent = normalizedDir === "." ? "./" : normalizedDir;
+  crumbBtn.append(crumbIcon, crumbLabel);
+
+  const pathForm = document.createElement("form");
+  pathForm.className = "pierre-tree-path-form";
+  pathForm.hidden = true;
+
   const pathInput = document.createElement("input");
   pathInput.type = "text";
   pathInput.className = "pierre-tree-path";
-  pathInput.value = baseDir || ".";
+  pathInput.value = normalizedDir;
   pathInput.spellcheck = false;
   pathInput.autocomplete = "off";
   pathInput.placeholder = "Directory path…";
   pathInput.setAttribute("aria-label", "Directory path");
+  pathForm.append(pathInput);
 
-  pathBar.addEventListener("submit", (ev) => {
+  const closePathEditor = (resetValue: boolean) => {
+    if (resetValue) pathInput.value = normalizedDir;
+    pathForm.hidden = true;
+    crumbBtn.hidden = false;
+  };
+
+  crumbBtn.addEventListener("click", () => {
+    if (!bridge.openInCurrentBlock) return;
+    crumbBtn.hidden = true;
+    pathForm.hidden = false;
+    pathInput.value = normalizedDir;
+    pathInput.focus();
+    pathInput.select();
+  });
+
+  pathForm.addEventListener("submit", (ev) => {
     ev.preventDefault();
     const nextDir = pathInput.value.trim() || ".";
+    closePathEditor(false);
     bridge.openInCurrentBlock?.(nextDir, true);
   });
-  pathBar.append(upBtn, pathInput);
 
-  const toolbar = document.createElement("div");
-  toolbar.className = "pierre-tree-toolbar";
+  pathInput.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closePathEditor(true);
+      crumbBtn.focus();
+    }
+  });
 
-  const searchInput = document.createElement("input");
-  searchInput.type = "search";
-  searchInput.className = "pierre-tree-search";
-  searchInput.placeholder = "Filter files…";
-  searchInput.setAttribute("aria-label", "Filter files");
-  if (options?.filter) {
-    searchInput.value = options.filter;
-  }
+  pathInput.addEventListener("blur", () => {
+    if (!pathForm.hidden) closePathEditor(true);
+  });
+
+  const targetWrap = document.createElement("div");
+  targetWrap.className = "pierre-tree-target-wrap";
 
   const targetSelect = document.createElement("select");
   targetSelect.className = "pierre-tree-target";
   targetSelect.setAttribute("aria-label", "Target viewer pane");
   targetSelect.title = "Choose where clicked files open";
+
+  const targetArrow = document.createElementNS(
+    "http://www.w3.org/2000/svg",
+    "svg",
+  );
+  targetArrow.setAttribute("class", "icon pierre-tree-select-arrow");
+  targetArrow.setAttribute("aria-hidden", "true");
+  const targetArrowUse = document.createElementNS(
+    "http://www.w3.org/2000/svg",
+    "use",
+  );
+  targetArrowUse.setAttribute("href", "#icon-chevron");
+  targetArrow.append(targetArrowUse);
+  targetWrap.append(targetSelect, targetArrow);
 
   let userChangedTarget = false;
   targetSelect.addEventListener("change", () => {
@@ -572,11 +972,12 @@ export function mountFileTreeViewer(
     if (!raw) return undefined;
     const lower = raw.toLowerCase();
     if (lower === "auto" || lower === "split" || lower === "tab") return lower;
-    const matched = candidates.find(
+    const idx = candidates.findIndex(
       (c) =>
         c.id === raw || c.id.endsWith(raw) || c.label.toLowerCase() === lower,
     );
-    if (matched) return `block:${matched.id}`;
+    if (idx === 0) return "auto";
+    if (idx > 0) return `block:${candidates[idx].id}`;
     return undefined;
   };
 
@@ -588,24 +989,23 @@ export function mountFileTreeViewer(
     const autoOpt = document.createElement("option");
     autoOpt.value = "auto";
     autoOpt.textContent =
-      candidates.length > 0
-        ? `Open in: ${candidates[0].label}`
-        : "Open in: Split pane";
+      candidates.length > 0 ? `→ ${candidates[0].label}` : "→ Auto (split)";
     targetSelect.append(autoOpt);
 
-    for (const cand of candidates) {
+    for (const cand of candidates.slice(1)) {
       const opt = document.createElement("option");
       opt.value = `block:${cand.id}`;
-      opt.textContent = `Pane: ${cand.label}`;
+      opt.textContent = `→ ${cand.label}`;
       targetSelect.append(opt);
     }
 
     const splitOpt = document.createElement("option");
     splitOpt.value = "split";
-    splitOpt.textContent = "Always split new pane";
+    splitOpt.textContent =
+      candidates.length > 0 ? "New split" : "Always new split";
     const tabOpt = document.createElement("option");
     tabOpt.value = "tab";
-    tabOpt.textContent = "Always open in new tab";
+    tabOpt.textContent = candidates.length > 0 ? "New tab" : "Always new tab";
     targetSelect.append(splitOpt, tabOpt);
 
     const configuredVal = !userChangedTarget
@@ -620,7 +1020,49 @@ export function mountFileTreeViewer(
   };
   syncTargetOptions();
 
-  toolbar.append(searchInput, targetSelect);
+  navBar.append(upBtn, crumbBtn, pathForm, targetWrap);
+
+  const toolbar = document.createElement("div");
+  toolbar.className = "pierre-tree-toolbar";
+
+  const searchWrap = document.createElement("div");
+  searchWrap.className = "pierre-tree-search-wrap";
+
+  const searchIcon = document.createElementNS(
+    "http://www.w3.org/2000/svg",
+    "svg",
+  );
+  searchIcon.setAttribute("class", "icon pierre-tree-search-icon");
+  searchIcon.setAttribute("aria-hidden", "true");
+  const searchIconUse = document.createElementNS(
+    "http://www.w3.org/2000/svg",
+    "use",
+  );
+  searchIconUse.setAttribute("href", "#icon-search");
+  searchIcon.append(searchIconUse);
+
+  const searchInput = document.createElement("input");
+  searchInput.type = "text";
+  searchInput.className = "pierre-tree-search";
+  searchInput.spellcheck = false;
+  searchInput.autocomplete = "off";
+  searchInput.placeholder = "Filter files…";
+  searchInput.setAttribute("aria-label", "Filter files");
+  if (options?.filter) {
+    searchInput.value = options.filter;
+  }
+
+  const clearBtn = document.createElement("button");
+  clearBtn.type = "button";
+  clearBtn.className = "pierre-tree-clear";
+  clearBtn.hidden = !searchInput.value;
+  clearBtn.title = "Clear filter";
+  clearBtn.setAttribute("aria-label", "Clear filter");
+  clearBtn.innerHTML =
+    '<svg class="icon" aria-hidden="true"><use href="#icon-close"></use></svg>';
+
+  searchWrap.append(searchIcon, searchInput, clearBtn);
+  toolbar.append(searchWrap);
 
   const treeBody = document.createElement("div");
   treeBody.className = "pierre-tree-body";
@@ -629,12 +1071,32 @@ export function mountFileTreeViewer(
   statusEl.textContent = "Loading directory…";
   treeBody.append(statusEl);
 
-  stage.append(pathBar, toolbar, treeBody);
+  stage.append(navBar, toolbar, treeBody);
   container.append(stage);
 
   let tree: FileTree | undefined;
   let loadConn: { dispose(): void } | undefined;
-  let themeObserver: MutationObserver | undefined;
+
+  const syncFilterState = () => {
+    const q = searchInput.value.trim();
+    clearBtn.hidden = searchInput.value.length === 0;
+    tree?.setSearch(q.length > 0 ? q : null);
+  };
+
+  searchInput.addEventListener("input", syncFilterState);
+  searchInput.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && searchInput.value) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      searchInput.value = "";
+      syncFilterState();
+    }
+  });
+  clearBtn.addEventListener("click", () => {
+    searchInput.value = "";
+    syncFilterState();
+    searchInput.focus();
+  });
 
   const dispatchOpen = (itemRelPath: string, overrideMode?: ViewerOpenMode) => {
     const fullPath = joinDirectoryViewerPath(baseDir, itemRelPath);
@@ -658,25 +1120,6 @@ export function mountFileTreeViewer(
     if (sub) resolved.searchParams.set("sub", sub);
     else resolved.searchParams.delete("sub");
     return resolved.href;
-  };
-
-  const applyTreeTheme = () => {
-    const host = tree?.getFileTreeContainer();
-    if (!host) return;
-    const light = isLightAppearance();
-    const styles = themeToTreeStyles(light ? pierreLight : pierreDark);
-    for (const [prop, val] of Object.entries(styles)) {
-      if (typeof val === "string") host.style.setProperty(prop, val);
-    }
-    host.style.setProperty("--trees-fg-override", "var(--text)");
-    host.style.setProperty("--trees-border-color-override", "var(--line)");
-    host.style.setProperty(
-      "--trees-selected-bg-override",
-      "var(--accent-soft)",
-    );
-    host.style.background = "var(--surface)";
-    host.style.width = "100%";
-    host.style.height = "100%";
   };
 
   void (async () => {
@@ -709,84 +1152,12 @@ export function mountFileTreeViewer(
         flattenEmptyDirectories: false,
         density: "compact",
         stickyFolders: true,
-        icons: { set: "standard", colored: true },
-        composition: {
-          contextMenu: {
-            enabled: true,
-            triggerMode: "both",
-            buttonVisibility: "when-needed",
-            render: (item, ctx) => {
-              const menu = document.createElement("div");
-              menu.className = "pierre-tree-menu";
-              const addAction = (label: string, mode: ViewerOpenMode) => {
-                const btn = document.createElement("button");
-                btn.type = "button";
-                btn.className = "pierre-tree-menu-item";
-                btn.textContent = label;
-                btn.addEventListener("click", (ev) => {
-                  ev.stopPropagation();
-                  ctx.close();
-                  dispatchOpen(item.path, mode);
-                });
-                menu.append(btn);
-              };
-              if (item.kind === "directory" && bridge.openInCurrentBlock) {
-                const browseBtn = document.createElement("button");
-                browseBtn.type = "button";
-                browseBtn.className = "pierre-tree-menu-item";
-                browseBtn.textContent = "Browse folder here";
-                browseBtn.addEventListener("click", (ev) => {
-                  ev.stopPropagation();
-                  ctx.close();
-                  bridge.openInCurrentBlock?.(
-                    joinDirectoryViewerPath(baseDir, item.path),
-                    true,
-                  );
-                });
-                menu.append(browseBtn);
-              }
-              addAction("Open in target pane", "auto");
-              addAction("Open in new split pane", "split");
-              addAction("Open in new tab", "tab");
-              return menu;
-            },
-          },
-        },
-        unsafeCSS: `
-          :host {
-            width: 100%;
-            height: 100%;
-            background: var(--surface);
-            font-family: var(--sans, system-ui, sans-serif);
-          }
-          .pierre-tree-menu {
-            display: flex;
-            flex-direction: column;
-            min-width: 170px;
-            padding: 4px;
-            border-radius: 8px;
-            border: 1px solid var(--line);
-            background: var(--raised);
-            color: var(--text);
-            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
-          }
-          .pierre-tree-menu-item {
-            appearance: none;
-            border: 0;
-            background: transparent;
-            color: inherit;
-            text-align: left;
-            padding: 6px 10px;
-            border-radius: 5px;
-            font: 12px/1.3 var(--sans, system-ui, sans-serif);
-            cursor: pointer;
-          }
-          .pierre-tree-menu-item:hover,
-          .pierre-tree-menu-item:focus-visible {
-            background: var(--accent-soft);
-            outline: none;
-          }
-        `,
+        icons: REX_TREE_ICONS,
+        getRowAttributes: (row) =>
+          ROW_KIND_ATTRS[
+            classifyTreeItemKind(row.path, row.kind === "directory")
+          ],
+        unsafeCSS: REX_TREE_SHADOW_CSS,
       });
 
       loadConn = tree.loadOnExpand(async (directory, { signal }) => {
@@ -802,7 +1173,6 @@ export function mountFileTreeViewer(
       });
 
       tree.render({ containerWrapper: treeBody });
-      applyTreeTheme();
 
       const expandToDepth = async (
         dirs: readonly string[],
@@ -844,38 +1214,35 @@ export function mountFileTreeViewer(
       ) {
         await expandToDepth(initial.unloaded_directories, options.depth);
       }
-      if (options?.filter?.trim()) {
-        tree.setSearch(options.filter.trim());
+      if (searchInput.value.trim()) {
+        tree.setSearch(searchInput.value.trim());
       }
-
-      searchInput.addEventListener("input", () => {
-        const q = searchInput.value.trim();
-        tree?.setSearch(q.length > 0 ? q : null);
-      });
-      searchInput.addEventListener("keydown", (ev) => {
-        if (ev.key === "Escape" && searchInput.value) {
-          ev.stopPropagation();
-          searchInput.value = "";
-          tree?.setSearch(null);
-        }
-      });
 
       const host = tree.getFileTreeContainer();
       const shadow = host?.shadowRoot;
       if (shadow) {
         shadow.addEventListener("click", (ev) => {
           const target = ev.target as Element | null;
-          if (!target) return;
-          if (target.closest(`[data-type="context-menu-trigger"]`)) return;
-          if (target.closest(".pierre-tree-menu")) return;
-          const rowBtn = target.closest<HTMLElement>(
+          const rowBtn = target?.closest<HTMLElement>(
             `button[data-type="item"]`,
           );
           if (!rowBtn) return;
           const itemPath = rowBtn.dataset.itemPath;
           const itemType = rowBtn.dataset.itemType;
-          if (!itemPath || itemType !== "file") return;
+          if (!itemPath) return;
           const mouseEv = ev as MouseEvent;
+          if (itemType === "folder") {
+            if (mouseEv.altKey && bridge.openInCurrentBlock) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              bridge.openInCurrentBlock(
+                joinDirectoryViewerPath(baseDir, itemPath),
+                true,
+              );
+            }
+            return;
+          }
+          if (itemType !== "file") return;
           dispatchOpen(
             itemPath,
             mouseEv.metaKey || mouseEv.ctrlKey ? "split" : undefined,
@@ -899,12 +1266,6 @@ export function mountFileTreeViewer(
           );
         });
       }
-
-      themeObserver = new MutationObserver(applyTreeTheme);
-      themeObserver.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ["data-theme", "style"],
-      });
     } catch (err) {
       if (disposed) return;
       statusEl.textContent = `Could not load directory: ${err instanceof Error ? err.message : String(err)}`;
@@ -919,7 +1280,6 @@ export function mountFileTreeViewer(
     dispose() {
       disposed = true;
       abortController.abort();
-      themeObserver?.disconnect();
       loadConn?.dispose();
       tree?.cleanUp();
     },

@@ -48,6 +48,14 @@ export class WebViewer {
   }
 
   focus(): void {
+    const active = document.activeElement;
+    if (
+      active &&
+      this.container.contains(active) &&
+      active !== this.container
+    ) {
+      return;
+    }
     this.container.focus({ preventScroll: true });
   }
 

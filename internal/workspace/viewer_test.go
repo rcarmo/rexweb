@@ -225,23 +225,25 @@ func TestViewerBlockConfinementRangeAndRevocation(t *testing.T) {
 		t.Fatalf("unexpected tree metadata: %+v", gotTreeMeta)
 	}
 
-	treeRec := httptest.NewRecorder()
-	s.ServeViewerContent(treeRec, httptest.NewRequest(http.MethodGet, "/viewer/"+v.token+"/?tree=1", nil))
-	if treeRec.Code != http.StatusOK || !strings.Contains(treeRec.Header().Get("Content-Type"), "application/json") {
-		t.Fatalf("root ?tree=1 failed: status=%d type=%q", treeRec.Code, treeRec.Header().Get("Content-Type"))
-	}
-	var listing struct {
-		Paths    []string `json:"paths"`
-		Unloaded []string `json:"unloaded_directories"`
-	}
-	if err := json.Unmarshal(treeRec.Body.Bytes(), &listing); err != nil {
-		t.Fatalf("unmarshal ?tree=1: %v", err)
-	}
-	if !slices.Contains(listing.Paths, "site/") || !slices.Contains(listing.Unloaded, "site/") || !slices.Contains(listing.Paths, "README.md") {
-		t.Fatalf("unexpected ?tree=1 listing: %+v", listing)
-	}
-	if slices.Contains(listing.Paths, "escape-link.txt") || slices.Contains(listing.Paths, ".home/") || slices.Contains(listing.Paths, ".tmp/") {
-		t.Fatalf("?tree=1 exposed symlink or sandbox internal dir: %+v", listing.Paths)
+	for range 3 {
+		treeRec := httptest.NewRecorder()
+		s.ServeViewerContent(treeRec, httptest.NewRequest(http.MethodGet, "/viewer/"+v.token+"/?tree=1", nil))
+		if treeRec.Code != http.StatusOK || !strings.Contains(treeRec.Header().Get("Content-Type"), "application/json") {
+			t.Fatalf("root ?tree=1 failed: status=%d type=%q", treeRec.Code, treeRec.Header().Get("Content-Type"))
+		}
+		var listing struct {
+			Paths    []string `json:"paths"`
+			Unloaded []string `json:"unloaded_directories"`
+		}
+		if err := json.Unmarshal(treeRec.Body.Bytes(), &listing); err != nil {
+			t.Fatalf("unmarshal ?tree=1: %v", err)
+		}
+		if !slices.Contains(listing.Paths, "site/") || !slices.Contains(listing.Unloaded, "site/") || !slices.Contains(listing.Paths, "README.md") {
+			t.Fatalf("unexpected ?tree=1 listing: %+v", listing)
+		}
+		if slices.Contains(listing.Paths, "escape-link.txt") || slices.Contains(listing.Paths, ".home/") || slices.Contains(listing.Paths, ".tmp/") {
+			t.Fatalf("?tree=1 exposed symlink or sandbox internal dir: %+v", listing.Paths)
+		}
 	}
 
 	subRec := httptest.NewRecorder()

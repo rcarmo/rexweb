@@ -616,6 +616,12 @@ export function applyDocumentTheme(doc: Document, theme: WorkspaceTheme): void {
   root.style.setProperty("--danger", theme.danger);
   root.style.setProperty("--success", theme.terminal.green);
   root.style.setProperty("--warning", theme.terminal.yellow);
+  root.style.setProperty("--ansi-red", theme.terminal.red);
+  root.style.setProperty("--ansi-green", theme.terminal.green);
+  root.style.setProperty("--ansi-yellow", theme.terminal.yellow);
+  root.style.setProperty("--ansi-blue", theme.terminal.blue);
+  root.style.setProperty("--ansi-magenta", theme.terminal.magenta);
+  root.style.setProperty("--ansi-cyan", theme.terminal.cyan);
   for (const meta of doc.querySelectorAll<HTMLMetaElement>(
     'meta[name="theme-color"]',
   )) {

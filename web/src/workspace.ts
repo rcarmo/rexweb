@@ -984,15 +984,21 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
     header.append(title, actions);
 
     const focusPane = (event: PointerEvent | MouseEvent) => {
-      if ((event.target as Element).closest("button")) return;
-      const entry = panes.get(id);
-      if (entry?.viewer) {
-        entry.viewer.focus();
-      } else if (
-        !(event instanceof PointerEvent) ||
-        event.pointerType !== "touch"
-      ) {
-        entry?.terminal?.focus(true);
+      const target = event.target as Element | null;
+      const hitInteractive = !!target?.closest(
+        "button, input, select, textarea, a, label",
+      );
+      if (hitInteractive && target?.closest(".pane-header")) return;
+      if (!hitInteractive) {
+        const entry = panes.get(id);
+        if (entry?.viewer) {
+          entry.viewer.focus();
+        } else if (
+          !(event instanceof PointerEvent) ||
+          event.pointerType !== "touch"
+        ) {
+          entry?.terminal?.focus(true);
+        }
       }
       if (activeWindow?.focused_block_id !== id)
         void act("focus-block", { block: id });

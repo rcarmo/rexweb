@@ -672,8 +672,14 @@ func openWorkspacePath(root *uploadRoot, relPath string) (*os.File, os.FileInfo,
 	if err != nil {
 		return nil, nil, err
 	}
+	defer unix.Close(dirFD)
+
 	if relPath == "" || relPath == "." {
-		f := os.NewFile(uintptr(dirFD), ".")
+		freshFD, err := unix.Openat(dirFD, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+		if err != nil {
+			return nil, nil, err
+		}
+		f := os.NewFile(uintptr(freshFD), ".")
 		info, statErr := f.Stat()
 		if statErr != nil {
 			f.Close()
@@ -681,7 +687,6 @@ func openWorkspacePath(root *uploadRoot, relPath string) (*os.File, os.FileInfo,
 		}
 		return f, info, nil
 	}
-	defer unix.Close(dirFD)
 
 	fd, err := unix.Openat2(dirFD, relPath, &unix.OpenHow{
 		Flags:   unix.O_RDONLY | unix.O_CLOEXEC,

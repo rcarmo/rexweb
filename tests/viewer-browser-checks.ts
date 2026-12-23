@@ -712,8 +712,13 @@ END-ISO-10303-21;
       const iconHref = paneEl
         ?.querySelector(".pane-title svg.icon > use")
         ?.getAttribute("href");
-      const pathInput =
-        paneEl?.querySelector<HTMLInputElement>(".pierre-tree-path");
+      const crumb =
+        paneEl?.querySelector<HTMLButtonElement>(".pierre-tree-crumb");
+      const visibleInputs = Array.from(
+        paneEl?.querySelectorAll<HTMLInputElement>(
+          ".viewer-stage.-tree input",
+        ) ?? [],
+      ).filter((el) => !el.closest("[hidden]") && !el.hidden);
       const searchInput = paneEl?.querySelector<HTMLInputElement>(
         ".pierre-tree-search",
       );
@@ -723,16 +728,44 @@ END-ISO-10303-21;
       const host = paneEl?.querySelector(
         ".viewer-stage.-tree file-tree-container",
       );
+      const hasContextTrigger = !!host?.shadowRoot?.querySelector(
+        '[data-type="context-menu-trigger"]',
+      );
+      const hasContextSlot = !!host?.querySelector('[slot="context-menu"]');
       return (
         iconHref === "#icon-folder-tree" &&
-        pathInput?.value === "docs" &&
+        crumb?.dataset.path === "docs" &&
+        visibleInputs.length === 1 &&
+        visibleInputs[0] === searchInput &&
         searchInput?.value === "guide" &&
         targetSelect?.value === "split" &&
+        !hasContextTrigger &&
+        !hasContextSlot &&
         !!host?.shadowRoot?.querySelector(
           'button[data-type="item"][data-item-path="guide.md"]',
         )
       );
     }, treeBlockId);
+
+    // Real pointer click on filter input keeps focus (no focus stealing) and updates filter live.
+    await viewerPage
+      .locator(`[data-block="${treeBlockId}"] .pierre-tree-clear`)
+      .click();
+    await viewerPage
+      .locator(`[data-block="${treeBlockId}"] .pierre-tree-search`)
+      .click();
+    await viewerPage.keyboard.type("guide");
+    const filterStayedFocused = await viewerPage.evaluate((tid) => {
+      const search = document.querySelector<HTMLInputElement>(
+        `[data-block="${tid}"] .pierre-tree-search`,
+      );
+      return document.activeElement === search && search?.value === "guide";
+    }, treeBlockId);
+    assert.equal(
+      filterStayedFocused,
+      true,
+      "clicking and typing in file browser filter input lost focus",
+    );
 
     // Click guide.md inside `docs` -> splits a sibling viewer block with #icon-markdown!
     await viewerPage.evaluate(() => {
@@ -768,26 +801,150 @@ END-ISO-10303-21;
       );
     }, treeBlockId);
 
-    // Navigate up from `docs` -> `.` using the Parent directory button, switch target to auto,
-    // and click pin.step -> reuses the sibling viewer block and updates its icon to #icon-cube!
+    // Navigate up (`docs` -> `.`) via `[↑]`, then click the directory path pill to jump
+    // into `docs` via real keyboard typing, then `[↑]` back to `.`.
+    await viewerPage
+      .locator(`[data-block="${treeBlockId}"] .pierre-tree-up`)
+      .click();
+    await viewerPage.waitForFunction(
+      (tid) =>
+        document.querySelector<HTMLButtonElement>(
+          `[data-block="${tid}"] .pierre-tree-crumb`,
+        )?.dataset.path === ".",
+      treeBlockId,
+    );
+
+    await viewerPage
+      .locator(`[data-block="${treeBlockId}"] .pierre-tree-crumb`)
+      .click();
+    const pathEditorFocused = await viewerPage.evaluate((tid) => {
+      const input = document.querySelector<HTMLInputElement>(
+        `[data-block="${tid}"] .pierre-tree-path`,
+      );
+      return (
+        !!input &&
+        !input.closest("[hidden]") &&
+        document.activeElement === input
+      );
+    }, treeBlockId);
+    assert.equal(
+      pathEditorFocused,
+      true,
+      "clicking directory path pill did not focus inline path input",
+    );
+    await viewerPage.keyboard.type("docs");
+    await viewerPage.keyboard.press("Enter");
+    await viewerPage.waitForFunction(
+      (tid) =>
+        document.querySelector<HTMLButtonElement>(
+          `[data-block="${tid}"] .pierre-tree-crumb`,
+        )?.dataset.path === "docs",
+      treeBlockId,
+    );
+
     await viewerPage
       .locator(`[data-block="${treeBlockId}"] .pierre-tree-up`)
       .click();
     await viewerPage.waitForFunction((tid) => {
       const paneEl = document.querySelector(`[data-block="${tid}"]`);
-      const pathInput =
-        paneEl?.querySelector<HTMLInputElement>(".pierre-tree-path");
+      const crumb =
+        paneEl?.querySelector<HTMLButtonElement>(".pierre-tree-crumb");
       const host = paneEl?.querySelector(
         ".viewer-stage.-tree file-tree-container",
       );
       return (
-        pathInput?.value === "." &&
+        crumb?.dataset.path === "." &&
+        !crumb.hidden &&
         !!host?.shadowRoot?.querySelector(
           'button[data-type="item"][data-item-path="pin.step"]',
         )
       );
     }, treeBlockId);
 
+    // Verify full Kintsugi theme compliance (surface, text, and stroke-outlined icon colours)
+    // across dark (`midnight`) and light (`solarized-light`) themes.
+    const themeAudit = await viewerPage.evaluate((tid) => {
+      const setTheme = (themeId: string) => {
+        const key = `rexweb:theme:${new URL(document.baseURI).pathname}`;
+        localStorage.setItem(key, themeId);
+        window.dispatchEvent(
+          new StorageEvent("storage", {
+            key,
+            newValue: themeId,
+          }),
+        );
+      };
+      const sample = () => {
+        const host = document.querySelector<HTMLElement>(
+          `[data-block="${tid}"] file-tree-container`,
+        )!;
+        const shadow = host.shadowRoot!;
+        const folderSvg = shadow.querySelector<SVGElement>(
+          '[data-rex-kind="folder"] [data-item-section="icon"] svg',
+        )!;
+        const stepSvg = shadow.querySelector<SVGElement>(
+          '[data-item-path="pin.step"] [data-item-section="icon"] svg',
+        )!;
+        const hostStyle = getComputedStyle(host);
+        const folderStyle = getComputedStyle(folderSvg);
+        const stepStyle = getComputedStyle(stepSvg);
+        return {
+          bg: hostStyle.backgroundColor,
+          fg: hostStyle.color,
+          folderFill: folderStyle.fill,
+          folderStroke: folderStyle.stroke,
+          stepFill: stepStyle.fill,
+          stepStroke: stepStyle.stroke,
+          surfaceVar: getComputedStyle(document.documentElement)
+            .getPropertyValue("--surface")
+            .trim(),
+        };
+      };
+      setTheme("midnight");
+      const dark = sample();
+      setTheme("solarized-light");
+      const light = sample();
+      return { dark, light };
+    }, treeBlockId);
+    assert.equal(themeAudit.dark.folderFill, "none");
+    assert.equal(themeAudit.dark.stepFill, "none");
+    assert.equal(themeAudit.light.folderFill, "none");
+    assert.equal(themeAudit.light.stepFill, "none");
+    assert.notEqual(
+      themeAudit.dark.bg,
+      themeAudit.light.bg,
+      "file tree background did not update across Kintsugi themes",
+    );
+    assert.notEqual(
+      themeAudit.dark.folderStroke,
+      themeAudit.light.folderStroke,
+      "folder outline stroke did not update across Kintsugi themes",
+    );
+    assert.notEqual(
+      themeAudit.dark.stepStroke,
+      themeAudit.light.stepStroke,
+      "CAD file outline stroke did not update across Kintsugi themes",
+    );
+    assert.notEqual(
+      themeAudit.light.folderStroke,
+      themeAudit.light.stepStroke,
+      "folder and CAD icons did not resolve distinct Kintsugi theme tokens",
+    );
+
+    const targetOptionTexts = await viewerPage.evaluate(
+      (tid) =>
+        Array.from(
+          document.querySelectorAll<HTMLOptionElement>(
+            `[data-block="${tid}"] .pierre-tree-target option`,
+          ),
+        ).map((o) => o.textContent ?? ""),
+      treeBlockId,
+    );
+    assert.deepEqual(
+      targetOptionTexts,
+      ["→ guide.md", "New split", "New tab"],
+      "target dropdown should list the single sibling pane once without duplicate Open in:/Pane: entries",
+    );
     await viewerPage
       .locator(`[data-block="${treeBlockId}"] .pierre-tree-target`)
       .selectOption("auto");

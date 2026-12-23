@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
 import {
+  classifyTreeItemKind,
   ensureHighlightsReady,
   joinDirectoryViewerPath,
   parentDirectoryViewerPath,
@@ -102,5 +103,22 @@ describe("Markdown (Words + Pele Mermaid + Pierre Highlights) & Tree paths", () 
     expect(
       resolveRelativeWorkspacePath("docs/guide.md", "https://example.com"),
     ).toBeNull();
+  });
+
+  test("classifies file-tree rows into themed outline icon categories", () => {
+    expect(classifyTreeItemKind("docs/images", true)).toBe("folder");
+    expect(classifyTreeItemKind("cad/pin.step", false)).toBe("cad");
+    expect(classifyTreeItemKind("cad/surface.iges", false)).toBe("cad");
+    expect(classifyTreeItemKind("cad/part.stl", false)).toBe("cad");
+    expect(classifyTreeItemKind("README.md", false)).toBe("markdown");
+    expect(classifyTreeItemKind("internal/server.go", false)).toBe("code");
+    expect(classifyTreeItemKind("Makefile", false)).toBe("code");
+    expect(classifyTreeItemKind("package.json", false)).toBe("config");
+    expect(classifyTreeItemKind(".gitignore", false)).toBe("config");
+    expect(classifyTreeItemKind("site/index.html", false)).toBe("web");
+    expect(classifyTreeItemKind("site/assets/shape.svg", false)).toBe("image");
+    expect(classifyTreeItemKind("docs/manual.pdf", false)).toBe("pdf");
+    expect(classifyTreeItemKind("media/clip.mp4", false)).toBe("media");
+    expect(classifyTreeItemKind("notes.txt", false)).toBe("file");
   });
 });
