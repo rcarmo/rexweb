@@ -4,9 +4,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -50,50 +52,108 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) > 1 && isClientSubcommand(os.Args[1]) {
-		if err := runClientCommand(os.Args[1:]); err != nil {
-			fmt.Fprintln(os.Stderr, "rexweb:", err)
-			os.Exit(1)
-		}
-		return
-	}
 	var o options
 	cache, _ := os.UserCacheDir()
 	run := os.Getenv("XDG_RUNTIME_DIR")
 	if run == "" {
 		run = cache
 	}
-	flag.StringVar(&o.mode, "mode", "web", "listeners: web, rex, or both (local Rex socket always enabled)")
-	flag.StringVar(&o.listen, "listen", "127.0.0.1:8080", "web IP:port")
-	flag.StringVar(&o.rexListen, "rex-listen", "127.0.0.1:7297", "native Rex IP:port, enabled in rex/both mode")
-	flag.StringVar(&o.socket, "session-socket", filepath.Join(run, "rexweb", "session.sock"), "absolute private local Rex Unix socket")
-	flag.StringVar(&o.shell, "shell", "/bin/sh", "absolute shell executable")
-	flag.StringVar(&o.workdir, "workspace", "", "private workspace; outside the account home unless -isolation host, which also accepts the home itself (default: temporary directory)")
-	flag.StringVar(&o.isolation, "isolation", "sandbox", "sandbox (Linux namespaces) or host (explicit full account access)")
-	flag.StringVar(&o.viewerPolicy, "viewer-policy", "trusted-url", "viewer URL policy: workspace, trusted-url, loopback-url, or any-url")
-	flag.StringVar(&o.webdir, "web-dir", "", "optional development asset directory (default: embedded frontend)")
-	flag.StringVar(&o.publicURL, "public-url", "", "exact external web origin, required for non-loopback web listeners")
-	flag.StringVar(&o.basePath, "base-path", "/", "web URL prefix, with leading and trailing slashes")
-	flag.StringVar(&o.passwordFile, "password-file", "", "private file containing web HTTP Basic password (username: rexweb)")
-	flag.StringVar(&o.cert, "tls-cert", "", "PEM TLS certificate for TCP listeners")
-	flag.StringVar(&o.key, "tls-key", "", "PEM TLS key for TCP listeners")
-	flag.BoolVar(&o.uploads, "uploads", false, "enable bounded file uploads (requires web password authentication)")
-	flag.BoolVar(&o.anonymous, "allow-anonymous", false, "allow unauthenticated non-loopback native Rex access: FULL ACCOUNT ACCESS")
-	flag.BoolVar(&o.insecure, "allow-insecure-http", false, "allow remote web password over HTTP (only behind a trusted TLS tunnel)")
-	showVersion := flag.Bool("version", false, "print version and exit")
+	showVersion := registerServiceFlags(flag.CommandLine, &o, run)
+	flag.Usage = func() {
+		printMainHelp(flag.CommandLine.Output(), flag.CommandLine)
+	}
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "-h", "-help", "--help":
+			if len(os.Args) == 2 {
+				printMainHelp(os.Stdout, flag.CommandLine)
+				return
+			}
+		case "help":
+			if len(os.Args) == 2 {
+				printMainHelp(os.Stdout, flag.CommandLine)
+				return
+			}
+			if len(os.Args) == 3 && isClientSubcommand(os.Args[2]) {
+				if err := runClientCommandTo(os.Stdout, []string{os.Args[2], "--help"}); err != nil {
+					fmt.Fprintln(os.Stderr, "rexweb:", err)
+					os.Exit(1)
+				}
+				return
+			}
+			fmt.Fprintf(os.Stderr, "rexweb: unknown help topic %q (run 'rexweb -h' for usage)\n", strings.Join(os.Args[2:], " "))
+			os.Exit(1)
+		default:
+			if isClientSubcommand(os.Args[1]) {
+				if err := runClientCommandTo(os.Stdout, os.Args[1:]); err != nil {
+					fmt.Fprintln(os.Stderr, "rexweb:", err)
+					os.Exit(1)
+				}
+				return
+			}
+		}
+	}
 	flag.Parse()
 	if *showVersion {
 		fmt.Printf("rexweb %s (%s; %s/%s)\n", version, commit, runtime.GOOS, runtime.GOARCH)
 		return
 	}
 	if flag.NArg() != 0 {
-		log.Fatal("unexpected positional arguments")
+		fmt.Fprintf(os.Stderr, "rexweb: unknown command %q (run 'rexweb -h' for usage)\n", flag.Arg(0))
+		os.Exit(1)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := runService(ctx, o); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func registerServiceFlags(fs *flag.FlagSet, o *options, run string) *bool {
+	fs.StringVar(&o.mode, "mode", "web", "listeners: web, rex, or both (local Rex socket always enabled)")
+	fs.StringVar(&o.listen, "listen", "127.0.0.1:8080", "web IP:port")
+	fs.StringVar(&o.rexListen, "rex-listen", "127.0.0.1:7297", "native Rex IP:port, enabled in rex/both mode")
+	fs.StringVar(&o.socket, "session-socket", filepath.Join(run, "rexweb", "session.sock"), "absolute private local Rex Unix socket")
+	fs.StringVar(&o.shell, "shell", "/bin/sh", "absolute shell executable")
+	fs.StringVar(&o.workdir, "workspace", "", "private workspace; outside the account home unless -isolation host, which also accepts the home itself (default: temporary directory)")
+	fs.StringVar(&o.isolation, "isolation", "sandbox", "sandbox (Linux namespaces) or host (explicit full account access)")
+	fs.StringVar(&o.viewerPolicy, "viewer-policy", "trusted-url", "viewer URL policy: workspace, trusted-url, loopback-url, or any-url")
+	fs.StringVar(&o.webdir, "web-dir", "", "optional development asset directory (default: embedded frontend)")
+	fs.StringVar(&o.publicURL, "public-url", "", "comma-separated external web origins, required for non-loopback web listeners")
+	fs.StringVar(&o.basePath, "base-path", "/", "web URL prefix, with leading and trailing slashes")
+	fs.StringVar(&o.passwordFile, "password-file", "", "private file containing web HTTP Basic password (username: rexweb)")
+	fs.StringVar(&o.cert, "tls-cert", "", "PEM TLS certificate(s) for TCP listeners, comma-separated for SNI")
+	fs.StringVar(&o.key, "tls-key", "", "PEM TLS key(s) for TCP listeners, comma-separated matching -tls-cert")
+	fs.BoolVar(&o.uploads, "uploads", false, "enable bounded file uploads (requires web password authentication)")
+	fs.BoolVar(&o.anonymous, "allow-anonymous", false, "allow unauthenticated non-loopback native Rex access: FULL ACCOUNT ACCESS")
+	fs.BoolVar(&o.insecure, "allow-insecure-http", false, "allow remote web password over HTTP (only behind a trusted TLS tunnel)")
+	return fs.Bool("version", false, "print version and exit")
+}
+
+func printMainHelp(w io.Writer, serviceFlags *flag.FlagSet) {
+	fmt.Fprint(w, `rexweb — browser and native Rex terminal workspace service and pane CLI
+
+Usage:
+  rexweb [service flags]              Start the rexweb workspace service
+  rexweb <command> [command options]  Control viewer and file-browser panes
+  rexweb help [command]               Show help for rexweb or a command
+
+Commands (connect via $REX_SERVER or -S):
+  view <path-or-url>   Open or update a file, directory, CAD model or URL in a viewer pane
+  files [dir]          Open an interactive directory file browser (alias: tree)
+  reload [block]       Reload an open viewer pane
+  blocks               List panes in the active session
+  vendor               Show offline vendored browser libraries (Three.js importmap)
+  skill [show]         Print the agent skill reference Markdown
+
+Run 'rexweb <command> -h' (for example, 'rexweb view -h') for command options and examples.
+
+Service options:
+`)
+	prev := serviceFlags.Output()
+	serviceFlags.SetOutput(w)
+	serviceFlags.PrintDefaults()
+	serviceFlags.SetOutput(prev)
 }
 
 func (o options) validate() error {
@@ -118,29 +178,32 @@ func (o options) validate() error {
 	if o.uploads && (o.passwordFile == "" || o.mode == "rex") {
 		return errors.New("-uploads requires a web listener and -password-file")
 	}
-	if (o.cert == "") != (o.key == "") {
-		return errors.New("-tls-cert and -tls-key must be supplied together")
+	tlsPairs, err := parseTLSPairs(o.cert, o.key)
+	if err != nil {
+		return err
 	}
 	if o.mode != "rex" {
 		host, _, err := net.SplitHostPort(o.listen)
 		if err != nil {
 			return err
 		}
+		origins, err := parsePublicURLs(o.publicURL)
+		if err != nil {
+			return err
+		}
 		if !net.ParseIP(host).IsLoopback() {
-			if o.passwordFile == "" || o.publicURL == "" {
+			if o.passwordFile == "" || len(origins) == 0 {
 				return errors.New("remote web requires -password-file and -public-url")
 			}
-			if o.cert == "" && !o.insecure {
+			if len(tlsPairs) == 0 && !o.insecure {
 				return errors.New("remote web requires TLS or explicit -allow-insecure-http behind a trusted TLS tunnel")
 			}
 		}
-		if o.publicURL != "" {
-			u, err := url.Parse(o.publicURL)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-				return errors.New("-public-url must be an HTTP(S) origin without path, credentials or query")
-			}
-			if u.Scheme == "http" && o.passwordFile != "" && o.cert != "" {
-				return errors.New("TLS listener requires HTTPS public URL")
+		if o.passwordFile != "" && len(tlsPairs) > 0 {
+			for _, origin := range origins {
+				if strings.HasPrefix(origin, "http://") {
+					return errors.New("TLS listener requires HTTPS public URL")
+				}
 			}
 		}
 	}
@@ -154,6 +217,72 @@ func (o options) validate() error {
 		}
 	}
 	return nil
+}
+
+func parsePublicURLs(raw string) (map[string]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	origins := make(map[string]string, len(parts))
+	for _, part := range parts {
+		item := strings.TrimSpace(part)
+		if item == "" {
+			return nil, errors.New("-public-url must not contain empty comma-separated entries")
+		}
+		u, err := url.Parse(item)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+			return nil, errors.New("-public-url must be an HTTP(S) origin without path, credentials or query")
+		}
+		hostKey := strings.ToLower(u.Host)
+		origin := strings.ToLower(u.Scheme) + "://" + hostKey
+		if prev, exists := origins[hostKey]; exists && prev != origin {
+			return nil, errors.New("-public-url cannot specify conflicting schemes for the same host")
+		}
+		origins[hostKey] = origin
+	}
+	return origins, nil
+}
+
+func parseTLSPairs(certSpec, keySpec string) ([][2]string, error) {
+	hasCert := strings.TrimSpace(certSpec) != ""
+	hasKey := strings.TrimSpace(keySpec) != ""
+	if !hasCert && !hasKey {
+		return nil, nil
+	}
+	if hasCert != hasKey {
+		return nil, errors.New("-tls-cert and -tls-key must be supplied together")
+	}
+	certs := strings.Split(certSpec, ",")
+	keys := strings.Split(keySpec, ",")
+	if len(certs) != len(keys) {
+		return nil, errors.New("-tls-cert and -tls-key must list the same number of files")
+	}
+	pairs := make([][2]string, 0, len(certs))
+	for i := range certs {
+		c := strings.TrimSpace(certs[i])
+		k := strings.TrimSpace(keys[i])
+		if c == "" || k == "" {
+			return nil, errors.New("-tls-cert and -tls-key must not contain empty entries")
+		}
+		pairs = append(pairs, [2]string{c, k})
+	}
+	return pairs, nil
+}
+
+func loadTLSConfig(pairs [][2]string) (*tls.Config, error) {
+	if len(pairs) == 0 {
+		return nil, nil
+	}
+	certs := make([]tls.Certificate, 0, len(pairs))
+	for _, pair := range pairs {
+		cert, err := tls.LoadX509KeyPair(pair[0], pair[1])
+		if err != nil {
+			return nil, err
+		}
+		certs = append(certs, cert)
+	}
+	return &tls.Config{Certificates: certs}, nil
 }
 
 func readPassword(path string) (string, error) {
@@ -209,19 +338,16 @@ func webHandler(o options, store *workspace.Store, assets fs.FS, password string
 	if basePath != "/" {
 		handler = http.StripPrefix(strings.TrimSuffix(basePath, "/"), mux)
 	}
+	origins, _ := parsePublicURLs(o.publicURL)
 	auth := newWebAuth(password)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		expectedOrigin := "http://" + r.Host
 		if r.TLS != nil {
 			expectedOrigin = "https://" + r.Host
 		}
-		if o.publicURL != "" {
-			expectedOrigin = strings.TrimSuffix(o.publicURL, "/")
-		}
 		validHost := loopbackHost(r.Host)
-		if o.publicURL != "" {
-			u, _ := url.Parse(o.publicURL)
-			validHost = strings.EqualFold(r.Host, u.Host)
+		if len(origins) > 0 {
+			expectedOrigin, validHost = origins[strings.ToLower(r.Host)]
 		}
 		if !validHost {
 			http.Error(w, "unexpected Host", 403)
@@ -246,7 +372,7 @@ func webHandler(o options, store *workspace.Store, assets fs.FS, password string
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
-		if origin := r.Header.Get("Origin"); origin != "" && origin != expectedOrigin {
+		if origin := r.Header.Get("Origin"); origin != "" && !strings.EqualFold(origin, expectedOrigin) {
 			http.Error(w, "same-origin request required", 403)
 			return
 		}
@@ -278,6 +404,14 @@ func runService(ctx context.Context, o options) error {
 		return err
 	}
 	password, err := readPassword(o.passwordFile)
+	if err != nil {
+		return err
+	}
+	tlsPairs, err := parseTLSPairs(o.cert, o.key)
+	if err != nil {
+		return err
+	}
+	tlsCfg, err := loadTLSConfig(tlsPairs)
 	if err != nil {
 		return err
 	}
@@ -355,7 +489,7 @@ func runService(ctx context.Context, o options) error {
 		if err != nil {
 			return err
 		}
-		endpoints = append(endpoints, endpoint{l, webHandler(o, store, assets, password), o.cert != ""})
+		endpoints = append(endpoints, endpoint{l, webHandler(o, store, assets, password), tlsCfg != nil})
 		log.Printf("Web listener at %s", l.Addr())
 	}
 	if o.mode != "web" {
@@ -363,7 +497,7 @@ func runService(ctx context.Context, o options) error {
 		if err != nil {
 			return err
 		}
-		endpoints = append(endpoints, endpoint{l, native, o.cert != ""})
+		endpoints = append(endpoints, endpoint{l, native, tlsCfg != nil})
 		log.Printf("Rex listener at %s", l.Addr())
 	}
 	// net/http does not close hijacked WebSockets. Track them explicitly.
@@ -373,12 +507,15 @@ func runService(ctx context.Context, o options) error {
 	result := make(chan error, len(endpoints))
 	for _, e := range endpoints {
 		server := newHTTPServer(e.handler)
+		if e.tls {
+			server.TLSConfig = tlsCfg.Clone()
+		}
 		tracked := &trackedListener{Listener: e.listener, mu: &mu, connections: connections}
 		servers = append(servers, server)
 		go func() {
 			var err error
 			if e.tls {
-				err = server.ServeTLS(tracked, o.cert, o.key)
+				err = server.ServeTLS(tracked, "", "")
 			} else {
 				err = server.Serve(tracked)
 			}

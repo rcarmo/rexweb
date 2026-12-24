@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"flag"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,6 +38,23 @@ func TestListenerPolicy(t *testing.T) {
 			o.cert = "cert"
 			o.key = "key"
 		}, true},
+		{"remote web multi-host TLS", func(o *options) {
+			o.listen = ":8080"
+			o.passwordFile = "/secret"
+			o.publicURL = "https://host:8080,https://host.tailnet.ts.net:8080,https://100.64.0.1:8080,https://[fd7a:115c:a1e0::1]:8080"
+			o.cert = "cert1,cert2"
+			o.key = "key1,key2"
+		}, true},
+		{"remote web multi-host mixed HTTP under TLS", func(o *options) {
+			o.listen = ":8080"
+			o.passwordFile = "/secret"
+			o.publicURL = "https://host:8080,http://100.64.0.1:8080"
+			o.cert = "cert"
+			o.key = "key"
+		}, false},
+		{"empty public URL entry", func(o *options) { o.publicURL = "https://host:8080," }, false},
+		{"conflicting public URL scheme", func(o *options) { o.publicURL = "https://host:8080,http://host:8080" }, false},
+		{"mismatched TLS pair count", func(o *options) { o.cert = "c1,c2"; o.key = "k1" }, false},
 		{"remote native denied", func(o *options) { o.rexListen = ":7297" }, false},
 		{"remote native explicit", func(o *options) { o.rexListen = ":7297"; o.anonymous = true }, true},
 		{"invalid public URL", func(o *options) { o.publicURL = "https://host/path" }, false},
@@ -203,5 +222,107 @@ func TestPasswordFile(t *testing.T) {
 	os.WriteFile(path, []byte("short"), 0600)
 	if _, err := readPassword(path); err == nil {
 		t.Fatal("short password accepted")
+	}
+}
+
+func TestMultiHostWebBoundary(t *testing.T) {
+	store := workspace.New("/bin/sh", workspace.Sandbox{})
+	defer store.Close()
+	o := validOptions()
+	o.publicURL = "https://cix-acpi:8080, https://cix-acpi.tailnet.ts.net:8080, https://100.76.49.71:8080, https://[fd7a:115c:a1e0::7e3b:3148]:8080"
+	h := webHandler(o, store, fstest.MapFS{"index.html": {Data: []byte("embedded")}}, "a-long-private-password")
+	for _, tc := range []struct {
+		path, host, origin string
+		status             int
+	}{
+		{"/api/sessions", "cix-acpi:8080", "https://cix-acpi:8080", 200},
+		{"/api/sessions", "cix-acpi.tailnet.ts.net:8080", "https://cix-acpi.tailnet.ts.net:8080", 200},
+		{"/api/sessions", "100.76.49.71:8080", "https://100.76.49.71:8080", 200},
+		{"/api/sessions", "[fd7a:115c:a1e0::7e3b:3148]:8080", "https://[fd7a:115c:a1e0::7e3b:3148]:8080", 200},
+		// Cross-host Origin between two allowlisted hosts is still rejected.
+		{"/api/sessions", "cix-acpi:8080", "https://100.76.49.71:8080", 403},
+		{"/api/sessions", "unlisted.example:8080", "https://unlisted.example:8080", 403},
+	} {
+		r := httptest.NewRequest("GET", tc.path, nil)
+		r.Host = tc.host
+		if tc.origin != "" {
+			r.Header.Set("Origin", tc.origin)
+		}
+		r.SetBasicAuth("rexweb", "a-long-private-password")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Errorf("%+v: got %d, want %d (%s)", tc, w.Code, tc.status, w.Body.String())
+		}
+	}
+}
+
+func TestCLIDiscoveryAndSubcommandHelp(t *testing.T) {
+	var o options
+	fs := flag.NewFlagSet("rexweb", flag.ContinueOnError)
+	registerServiceFlags(fs, &o, "/run/user/1000")
+	var mainBuf bytes.Buffer
+	printMainHelp(&mainBuf, fs)
+	mainOut := mainBuf.String()
+	for _, want := range []string{
+		"Commands (connect via $REX_SERVER or -S):",
+		"view <path-or-url>",
+		"files [dir]",
+		"reload [block]",
+		"blocks",
+		"vendor",
+		"skill [show]",
+		"Service options:",
+		"-public-url",
+		"-isolation",
+	} {
+		if !strings.Contains(mainOut, want) {
+			t.Fatalf("main help missing %q:\n%s", want, mainOut)
+		}
+	}
+
+	for _, tc := range []struct {
+		args  []string
+		wants []string
+	}{
+		{
+			[]string{"view", "-h"},
+			[]string{"rexweb view <path-or-url>", "--split", "--ratio", "--tab", "--reuse", "--tree", "--target", "--filter", "--depth", "Examples:"},
+		},
+		{
+			[]string{"files", "--help"},
+			[]string{"rexweb files [dir]", "--target", "--filter", "--depth", "default: 28", "Examples:"},
+		},
+		{
+			[]string{"tree", "-h"},
+			[]string{"rexweb files [dir]"},
+		},
+		{
+			[]string{"reload", "-h"},
+			[]string{"rexweb reload [block-id]", "-b <block-id>"},
+		},
+		{
+			[]string{"blocks", "--help"},
+			[]string{"rexweb blocks [options]", "--json"},
+		},
+		{
+			[]string{"vendor", "-h"},
+			[]string{"rexweb vendor [--json]", "./_vendor/three/"},
+		},
+		{
+			[]string{"skill", "-h"},
+			[]string{"rexweb skill [show]"},
+		},
+	} {
+		var buf bytes.Buffer
+		if err := runClientCommandTo(&buf, tc.args); err != nil {
+			t.Fatalf("%v returned error: %v", tc.args, err)
+		}
+		got := buf.String()
+		for _, want := range tc.wants {
+			if !strings.Contains(got, want) {
+				t.Fatalf("%v help missing %q:\n%s", tc.args, want, got)
+			}
+		}
 	}
 }

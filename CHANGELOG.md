@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.2 — 2026-12-24
+
+- Accept comma-separated `-public-url` origin allowlists and comma-separated `-tls-cert`/`-tls-key` SNI certificate pairs for dual LAN and Tailscale deployments. HTTP and WebSocket requests match `Host` against the configured origins and enforce strict per-host `Origin` checks, rejecting cross-host requests even between two allowlisted origins.
+- Add CLI subcommand discovery and detailed help across `rexweb -h`, `rexweb help [command]`, `rexweb view -h` and `rexweb files -h` (`tree -h`), plus `-h`/`--help` output for `reload`, `blocks`, `skill` and `vendor`.
+
 ## 0.7.1 — 2026-12-24
 
 - Add live directory typeahead find to the **Open file browser…** dialog (`GET /api/directories?q=...`). Matches are discovered with a bounded breadth-first walk beneath the pinned workspace descriptor without following symlinks (plus resolved external directories under `-isolation host`), ranked across exact names, prefixes, word boundaries, substrings and path-segment shorthands, with `↑`/`↓` selection, `Tab` drill-down completion and `Enter` open.

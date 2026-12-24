@@ -33,36 +33,64 @@ func isClientSubcommand(arg string) bool {
 }
 
 func runClientCommand(args []string) error {
+	return runClientCommandTo(os.Stdout, args)
+}
+
+func runClientCommandTo(out io.Writer, args []string) error {
 	switch args[0] {
 	case "skill":
-		if len(args) > 2 || (len(args) == 2 && args[1] != "show") {
-			return errors.New("usage: rexweb skill [show]")
-		}
-		_, err := os.Stdout.Write(workspace.SkillMarkdown())
-		return err
+		return runSkillCommand(out, args[1:])
 	case "vendor":
-		return runVendorCommand(args[1:])
+		return runVendorCommand(out, args[1:])
 	case "view":
-		return runViewOrFilesCommand(args[1:], false)
+		return runViewOrFilesCommand(out, args[1:], false)
 	case "files", "tree":
-		return runViewOrFilesCommand(args[1:], true)
+		return runViewOrFilesCommand(out, args[1:], true)
 	case "reload":
-		return runReloadCommand(args[1:])
+		return runReloadCommand(out, args[1:])
 	case "blocks":
-		return runBlocksCommand(args[1:])
+		return runBlocksCommand(out, args[1:])
 	default:
-		return fmt.Errorf("unknown command %q", args[0])
+		return fmt.Errorf("unknown command %q (run 'rexweb -h' for usage)", args[0])
 	}
 }
 
-func runVendorCommand(rawArgs []string) error {
+func runSkillCommand(out io.Writer, rawArgs []string) error {
+	for _, arg := range rawArgs {
+		if arg == "-h" || arg == "-help" || arg == "--help" {
+			fmt.Fprint(out, `Usage:
+  rexweb skill [show]
+
+Print the embedded rexweb agent skill guide (Markdown) covering viewer panes,
+file-tree browsers, STEP/IGES/STL 3D CAD models, and offline Three.js usage.
+`)
+			return nil
+		}
+	}
+	if len(rawArgs) > 1 || (len(rawArgs) == 1 && rawArgs[0] != "show") {
+		return errors.New("usage: rexweb skill [show] (run 'rexweb skill -h' for help)")
+	}
+	_, err := out.Write(workspace.SkillMarkdown())
+	return err
+}
+
+func runVendorCommand(out io.Writer, rawArgs []string) error {
 	asJSON := false
 	for _, arg := range rawArgs {
 		switch arg {
 		case "--json":
 			asJSON = true
-		case "-h", "--help":
-			fmt.Fprintln(os.Stdout, "Usage: rexweb vendor [--json]")
+		case "-h", "-help", "--help":
+			fmt.Fprint(out, `Usage:
+  rexweb vendor [--json]
+
+Display vendored browser libraries served offline to viewer HTML documents at
+./_vendor/three/ regardless of workspace directory depth.
+
+Options:
+  --json       Print machine-readable JSON manifest
+  -h, --help   Show this help
+`)
 			return nil
 		default:
 			return errors.New("usage: rexweb vendor [--json]")
@@ -77,18 +105,18 @@ func runVendorCommand(rawArgs []string) error {
 		},
 	}
 	if asJSON {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(manifest)
 	}
-	fmt.Fprintln(os.Stdout, "Vendored browser libraries (available offline at any viewer HTML path depth):")
-	fmt.Fprintln(os.Stdout, "  three@0.188.0")
-	fmt.Fprintln(os.Stdout, "    core:    ./_vendor/three/three.module.js")
-	fmt.Fprintln(os.Stdout, "    addons:  ./_vendor/three/addons.js (OrbitControls, STLLoader, STLExporter, OBJLoader, GLTFLoader, PLYLoader, RoomEnvironment)")
-	fmt.Fprintln(os.Stdout, "    uses:    3D plots/point clouds, GLSL shaders, procedural geometry, GLTF/OBJ/PLY/STL scenes, physics & graph visualisations")
-	fmt.Fprintln(os.Stdout, "")
-	fmt.Fprintln(os.Stdout, "Importmap snippet for any workspace HTML file:")
-	fmt.Fprintln(os.Stdout, `  <script type="importmap">{"imports":{"three":"./_vendor/three/three.module.js","three/addons":"./_vendor/three/addons.js"}}</script>`)
+	fmt.Fprintln(out, "Vendored browser libraries (available offline at any viewer HTML path depth):")
+	fmt.Fprintln(out, "  three@0.188.0")
+	fmt.Fprintln(out, "    core:    ./_vendor/three/three.module.js")
+	fmt.Fprintln(out, "    addons:  ./_vendor/three/addons.js (OrbitControls, STLLoader, STLExporter, OBJLoader, GLTFLoader, PLYLoader, RoomEnvironment)")
+	fmt.Fprintln(out, "    uses:    3D plots/point clouds, GLSL shaders, procedural geometry, GLTF/OBJ/PLY/STL scenes, physics & graph visualisations")
+	fmt.Fprintln(out, "")
+	fmt.Fprintln(out, "Importmap snippet for any workspace HTML file:")
+	fmt.Fprintln(out, `  <script type="importmap">{"imports":{"three":"./_vendor/three/three.module.js","three/addons":"./_vendor/three/addons.js"}}</script>`)
 	return nil
 }
 
@@ -266,7 +294,85 @@ func normalizeCLIArgs(args []string, boolFlags map[string]bool) ([]string, []str
 	return flags, pos
 }
 
-func runViewOrFilesCommand(rawArgs []string, filesSubcommand bool) error {
+func printViewHelp(w io.Writer) {
+	fmt.Fprint(w, `Usage:
+  rexweb view <path-or-url> [options]
+
+Open or update a viewer pane for workspace HTML (with offline ./_vendor/three/),
+Markdown (with Mermaid diagrams & TeX math), syntax-highlighted code/text,
+STEP/IGES & STL 3D CAD models, images, SVG, PDF, video/audio, directories,
+or permitted HTTP(S) URLs.
+
+Layout & placement:
+  --split <dir>          Split direction relative to anchor: right (default), left, above, below
+  --ratio <1..99>        Split percentage given to the new viewer pane (default: 50)
+  --tab [name]           Open in a new tab instead of splitting (default name: Viewer)
+  -b, --block <id>       Update existing viewer block in place, or split beside anchor block
+  --reuse                Reuse an existing content viewer pane in the active tab
+  --no-focus             Keep focus in the current pane
+
+Content & file-tree options:
+  --label <text>         Pane and tab header label
+  --title <text>         Viewer title override
+  --no-watch             Disable automatic reload when the underlying file changes
+  --tree                 Open a directory as an interactive file browser (even with index.html)
+  -t, --target <dest>    Target pane when clicking files in --tree mode (auto, split, tab, or block)
+  -q, --filter <query>   Initial filter query in --tree mode
+  --depth <0..6>         Initial folder expansion depth in --tree mode
+
+Connection & output:
+  -s <session-id>        Target session ID (default: $REX_SESSION or first session)
+  -S <endpoint>          Rex control endpoint (default: $REX_SERVER)
+  --json                 Print raw JSON result instead of block ID
+  -h, --help             Show this help
+
+Examples:
+  rexweb view README.md
+  rexweb view housing.step --split below --ratio 45 --no-focus
+  rexweb view dist/index.html --reuse
+  rexweb view docs/spec.pdf --tab "Spec"
+  rexweb view chart.svg -b "$viewer_block"
+`)
+}
+
+func printFilesHelp(w io.Writer) {
+	fmt.Fprint(w, `Usage:
+  rexweb files [dir] [options]
+
+Open an interactive directory file browser (defaults to the current working
+directory, splitting left at 28% width). Clicking a file opens or updates a
+sibling viewer pane. Alias: 'rexweb tree'.
+
+File browser options:
+  -t, --target <dest>    Target pane when clicking files: auto (default), split, tab, or block ID/label
+  -q, --filter <query>   Initial file/folder filter query
+  --depth <0..6>         Initial folder expansion depth (default: 0)
+
+Layout & placement:
+  --split <dir>          Split direction: left (default), right, above, below
+  --ratio <1..99>        Split percentage given to the file browser (default: 28)
+  --tab [name]           Open in a new tab instead of splitting (default name: Files)
+  -b, --block <id>       Update existing viewer block in place, or split beside anchor block
+  --reuse                Reuse an existing file-tree viewer pane in the active tab
+  --label <text>         Pane header label
+  --title <text>         Viewer title override
+  --no-focus             Keep focus in the current pane
+  --no-watch             Disable directory metadata polling
+
+Connection & output:
+  -s <session-id>        Target session ID (default: $REX_SESSION or first session)
+  -S <endpoint>          Rex control endpoint (default: $REX_SERVER)
+  --json                 Print raw JSON result instead of block ID
+  -h, --help             Show this help
+
+Examples:
+  rexweb files
+  rexweb files ./internal --target split --depth 1 --filter ".go" --no-focus
+  rexweb files . --reuse
+`)
+}
+
+func runViewOrFilesCommand(out io.Writer, rawArgs []string, filesSubcommand bool) error {
 	// Support `--tab` with or without a tab name by rewriting bare `--tab` before flag parsing.
 	rewritten := make([]string, 0, len(rawArgs))
 	for i := 0; i < len(rawArgs); i++ {
@@ -288,10 +394,10 @@ func runViewOrFilesCommand(rawArgs []string, filesSubcommand bool) error {
 		defaultRatio = 28.0
 	}
 	cmdName := "rexweb view"
-	usageMsg := "usage: rexweb view <path-or-url> [--split right|left|above|below] [--ratio PCT] [--tab [NAME]] [-b BLOCK] [--reuse] [--tree] [--target BLOCK|split|tab] [--filter QUERY] [--depth N] [--label TEXT] [--no-focus] [--no-watch] [--json]"
+	usageMsg := "usage: rexweb view <path-or-url> [options] (run 'rexweb view -h' for help)"
 	if filesSubcommand {
 		cmdName = "rexweb files"
-		usageMsg = "usage: rexweb files [dir] [--target BLOCK|split|tab] [--filter QUERY] [--depth N] [--split left|right|above|below] [--ratio PCT] [--tab [NAME]] [-b BLOCK] [--reuse] [--label TEXT] [--no-focus] [--no-watch] [--json]"
+		usageMsg = "usage: rexweb files [dir] [options] (run 'rexweb files -h' for help)"
 	}
 	fs := flag.NewFlagSet(cmdName, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -321,7 +427,11 @@ func runViewOrFilesCommand(rawArgs []string, filesSubcommand bool) error {
 	validPos := len(pos) == 1 || (filesSubcommand && len(pos) == 0)
 	if err := fs.Parse(flagArgs); err != nil || *showHelp || *shortH || !validPos {
 		if *showHelp || *shortH {
-			fmt.Fprintln(os.Stdout, "U"+usageMsg[1:])
+			if filesSubcommand {
+				printFilesHelp(out)
+			} else {
+				printViewHelp(out)
+			}
 			return nil
 		}
 		return errors.New(usageMsg)
@@ -482,9 +592,9 @@ func runViewOrFilesCommand(rawArgs []string, filesSubcommand bool) error {
 			_, _ = conn.call("session.focus_block", map[string]any{"session_id": sessionID, "block_id": updateViewerID})
 		}
 		if *asJSON {
-			fmt.Printf("{\"block_id\":%q,\"updated\":true,\"result\":%s}\n", updateViewerID, string(res))
+			fmt.Fprintf(out, "{\"block_id\":%q,\"updated\":true,\"result\":%s}\n", updateViewerID, string(res))
 		} else {
-			fmt.Println(updateViewerID)
+			fmt.Fprintln(out, updateViewerID)
 		}
 		return nil
 	}
@@ -508,7 +618,7 @@ func runViewOrFilesCommand(rawArgs []string, filesSubcommand bool) error {
 		if callErr != nil {
 			return callErr
 		}
-		return printCreatedViewerResult(res, *asJSON)
+		return printCreatedViewerResult(out, res, *asJSON)
 	}
 
 	dirName := *splitDir
@@ -559,37 +669,55 @@ func runViewOrFilesCommand(rawArgs []string, filesSubcommand bool) error {
 	if err != nil {
 		return err
 	}
-	return printCreatedViewerResult(res, *asJSON)
+	return printCreatedViewerResult(out, res, *asJSON)
 }
 
-func printCreatedViewerResult(raw json.RawMessage, asJSON bool) error {
+func printCreatedViewerResult(out io.Writer, raw json.RawMessage, asJSON bool) error {
 	if asJSON {
-		fmt.Println(string(raw))
+		fmt.Fprintln(out, string(raw))
 		return nil
 	}
 	var parsed struct {
 		BlockIDs []string `json:"block_ids"`
 	}
 	if json.Unmarshal(raw, &parsed) == nil && len(parsed.BlockIDs) > 0 {
-		fmt.Println(parsed.BlockIDs[0])
+		fmt.Fprintln(out, parsed.BlockIDs[0])
 		return nil
 	}
-	fmt.Println(string(raw))
+	fmt.Fprintln(out, string(raw))
 	return nil
 }
 
-func runReloadCommand(rawArgs []string) error {
+func runReloadCommand(out io.Writer, rawArgs []string) error {
 	flagArgs, pos := normalizeCLIArgs(rawArgs, map[string]bool{"json": true, "h": true, "help": true})
 	fs := flag.NewFlagSet("rexweb reload", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var (
-		server  = fs.String("S", "", "Rex control endpoint")
-		session = fs.String("s", "", "target session ID")
-		block   = fs.String("b", "", "viewer block ID")
-		asJSON  = fs.Bool("json", false, "print JSON result")
+		server   = fs.String("S", "", "Rex control endpoint")
+		session  = fs.String("s", "", "target session ID")
+		block    = fs.String("b", "", "viewer block ID")
+		asJSON   = fs.Bool("json", false, "print JSON result")
+		showHelp = fs.Bool("help", false, "show help")
+		shortH   = fs.Bool("h", false, "show help")
 	)
-	if err := fs.Parse(flagArgs); err != nil || len(pos) > 1 {
-		return errors.New("usage: rexweb reload [BLOCK] [-s SESSION] [--json]")
+	if err := fs.Parse(flagArgs); err != nil || *showHelp || *shortH || len(pos) > 1 {
+		if *showHelp || *shortH {
+			fmt.Fprint(out, `Usage:
+  rexweb reload [block-id] [options]
+
+Force-reload an open viewer pane (defaults to the first viewer pane in the
+current session).
+
+Options:
+  -b <block-id>    Target viewer block ID
+  -s <session-id>  Target session ID (default: $REX_SESSION or first session)
+  -S <endpoint>    Rex control endpoint (default: $REX_SERVER)
+  --json           Print raw JSON response
+  -h, --help       Show this help
+`)
+			return nil
+		}
+		return errors.New("usage: rexweb reload [BLOCK] [-b BLOCK] [-s SESSION] [-S ENDPOINT] [--json]")
 	}
 	targetBlock := *block
 	if len(pos) == 1 {
@@ -636,24 +764,41 @@ func runReloadCommand(rawArgs []string) error {
 		return err
 	}
 	if *asJSON {
-		fmt.Println(string(res))
+		fmt.Fprintln(out, string(res))
 	} else {
-		fmt.Println(targetBlock)
+		fmt.Fprintln(out, targetBlock)
 	}
 	return nil
 }
 
-func runBlocksCommand(rawArgs []string) error {
+func runBlocksCommand(out io.Writer, rawArgs []string) error {
 	flagArgs, pos := normalizeCLIArgs(rawArgs, map[string]bool{"json": true, "h": true, "help": true})
 	fs := flag.NewFlagSet("rexweb blocks", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var (
-		server  = fs.String("S", "", "Rex control endpoint")
-		session = fs.String("s", "", "target session ID")
-		asJSON  = fs.Bool("json", false, "print JSON result")
+		server   = fs.String("S", "", "Rex control endpoint")
+		session  = fs.String("s", "", "target session ID")
+		asJSON   = fs.Bool("json", false, "print JSON result")
+		showHelp = fs.Bool("help", false, "show help")
+		shortH   = fs.Bool("h", false, "show help")
 	)
-	if err := fs.Parse(flagArgs); err != nil || len(pos) != 0 {
-		return errors.New("usage: rexweb blocks [-s SESSION] [--json]")
+	if err := fs.Parse(flagArgs); err != nil || *showHelp || *shortH || len(pos) != 0 {
+		if *showHelp || *shortH {
+			fmt.Fprint(out, `Usage:
+  rexweb blocks [options]
+
+List terminal and viewer blocks in the active session (tab-separated block ID,
+flavor, and label by default).
+
+Options:
+  -s <session-id>  Target session ID (default: $REX_SESSION or first session)
+  -S <endpoint>    Rex control endpoint (default: $REX_SERVER)
+  --json           Print full JSON block descriptions
+  -h, --help       Show this help
+`)
+			return nil
+		}
+		return errors.New("usage: rexweb blocks [-s SESSION] [-S ENDPOINT] [--json]")
 	}
 	conn, err := dialRexControl(*server)
 	if err != nil {
@@ -669,7 +814,7 @@ func runBlocksCommand(rawArgs []string) error {
 		return err
 	}
 	if *asJSON {
-		fmt.Println(string(raw))
+		fmt.Fprintln(out, string(raw))
 		return nil
 	}
 	var listed struct {
@@ -684,7 +829,7 @@ func runBlocksCommand(rawArgs []string) error {
 		return err
 	}
 	for _, b := range listed.Blocks {
-		fmt.Printf("%s\t%s\t%s\n", b.BlockID, b.Flavor, b.Label)
+		fmt.Fprintf(out, "%s\t%s\t%s\n", b.BlockID, b.Flavor, b.Label)
 	}
 	return nil
 }

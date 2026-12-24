@@ -273,8 +273,11 @@ Log in as `rexweb` with the password in the file. HTTPS login sets a 12-hour
 cookie for page requests and terminal reconnects. A restart invalidates it.
 Clients can also use HTTP Basic authentication.
 
-Set `-public-url` to the external HTTPS origin, including the port if needed.
-rexweb checks Host and Origin against it. Restart after changing the certificate
+Set `-public-url` to the external HTTPS origin (or a comma-separated list of
+origins when reachable under multiple LAN/VPN hostnames or addresses), including
+the port if needed. `-tls-cert` and `-tls-key` likewise accept comma-separated
+certificate/key pairs matched by SNI. rexweb checks Host and exact per-host
+Origin against `-public-url`. Restart after changing the certificate
 or password files. Use `-allow-insecure-http` only behind a trusted proxy that
 terminates TLS. Forward Host, Origin, Authorization, cookies and WebSocket upgrades.
 rexweb does not trust forwarded identity headers.
