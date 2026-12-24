@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1 — 2026-12-24
+
+- Add live directory typeahead find to the **Open file browser…** dialog (`GET /api/directories?q=...`). Matches are discovered with a bounded breadth-first walk beneath the pinned workspace descriptor without following symlinks (plus resolved external directories under `-isolation host`), ranked across exact names, prefixes, word boundaries, substrings and path-segment shorthands, with `↑`/`↓` selection, `Tab` drill-down completion and `Enter` open.
+
 ## 0.7.0 — 2026-12-23
 
 - Add a WebGL2 B-Rep CAD viewer for `.step`/`.stp`/`.p21` and `.iges`/`.igs` models using vendored `stepwright` `0.1.0` WASM in a lazy Web Worker (`static/js/step-worker.js`), preserving smooth analytical surface normals and per-solid RGB `STYLED_ITEM` colours with orbit, pan, zoom, **Wire**, **Spin** and **Reset** controls.
