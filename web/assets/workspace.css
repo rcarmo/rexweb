@@ -852,6 +852,74 @@ kbd {
 #action-name {
   width: 100%;
 }
+.path-suggestions {
+  margin-top: 8px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  max-height: min(32dvh, 210px);
+  overflow-y: auto;
+}
+.path-suggestion {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--text);
+  user-select: none;
+}
+.path-suggestion .icon {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.path-suggestion:hover {
+  background: var(--button-hover-bg);
+}
+.path-suggestion[aria-selected="true"] {
+  border-color: var(--primary-border);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.path-suggestion[aria-selected="true"] .icon {
+  color: var(--accent);
+}
+.path-suggestion-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12.5px;
+}
+.path-suggestion-path mark {
+  background: transparent;
+  color: var(--accent);
+  font-weight: 600;
+}
+.path-suggestion small {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.path-suggestions-empty {
+  margin: 8px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.path-suggestions-hint {
+  margin: 8px 2px 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.path-suggestions-hint kbd + kbd {
+  margin-left: 2px;
+}
 .dialog-actions {
   display: flex;
   justify-content: flex-end;

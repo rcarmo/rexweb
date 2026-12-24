@@ -1129,6 +1129,11 @@ END-ISO-10303-21;
 
     // 7. Closing the viewer pane revokes its capability URL immediately (404).
     await viewerPage.locator('.pane.-viewer [aria-label="Close pane"]').click();
+    assert.equal(
+      await viewerPage.locator("#action-suggestions").isHidden(),
+      true,
+      "close-pane confirmation dialog unexpectedly showed directory suggestions",
+    );
     await viewerPage.locator("#action-submit").click();
     await viewerPage.waitForFunction(
       () => document.querySelectorAll(".pane.-viewer").length === 0,
@@ -1140,6 +1145,92 @@ END-ISO-10303-21;
       afterClose.status,
       404,
       "closed viewer capability URL remained accessible",
+    );
+
+    // 7b. Opening a file browser from the Command Palette quick action provides
+    // live directory typeahead find, Tab drill-down, keyboard selection, and Enter open.
+    await viewerPage.locator("#command-palette").click();
+    await viewerPage
+      .locator("#chooser .chooser-item")
+      .filter({ hasText: "Open file browser…" })
+      .click();
+    await viewerPage.locator("#action-dialog[open]").waitFor();
+    assert.equal(
+      await viewerPage.locator("#action-name").getAttribute("role"),
+      "combobox",
+    );
+    await viewerPage.waitForFunction(() => {
+      const items = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          "#action-suggestions:not([hidden]) .path-suggestion",
+        ),
+      ).map((el) => el.dataset.path);
+      return (
+        items.includes(".") &&
+        items.includes("cad/scene") &&
+        items.includes("site/assets") &&
+        !items.some((p) => p?.startsWith(".home") || p?.startsWith(".tmp"))
+      );
+    });
+
+    // Typeahead find matches nested subdirectories ("scene" -> "cad/scene") with <mark> highlight.
+    await viewerPage.locator("#action-name").fill("scene");
+    await viewerPage.waitForFunction(() => {
+      const first = document.querySelector<HTMLElement>(
+        '#action-suggestions .path-suggestion[aria-selected="true"]',
+      );
+      const mark = first?.querySelector("mark")?.textContent;
+      return first?.dataset.path === "cad/scene" && mark === "scene";
+    });
+
+    // Tab drills into a parent directory ("si" -> Tab -> "site/") and ArrowDown selects "site/assets".
+    await viewerPage.locator("#action-name").fill("si");
+    await viewerPage.waitForFunction(() => {
+      const first = document.querySelector<HTMLElement>(
+        '#action-suggestions .path-suggestion[aria-selected="true"]',
+      );
+      return first?.dataset.path === "site";
+    });
+    await viewerPage.keyboard.press("Tab");
+    assert.equal(
+      await viewerPage.locator("#action-name").inputValue(),
+      "site/",
+    );
+    await viewerPage.waitForFunction(() => {
+      const list = document.querySelector("#action-suggestions");
+      if (!list || list.hasAttribute("aria-busy")) return false;
+      const items = Array.from(
+        list.querySelectorAll<HTMLElement>(".path-suggestion"),
+      ).map((el) => el.dataset.path);
+      return items[0] === "site" && items[1] === "site/assets";
+    });
+    await viewerPage.keyboard.press("ArrowDown");
+    assert.equal(
+      await viewerPage
+        .locator('#action-suggestions .path-suggestion[aria-selected="true"]')
+        .getAttribute("data-path"),
+      "site/assets",
+    );
+    await viewerPage.keyboard.press("Enter");
+
+    await viewerPage.waitForFunction(() => {
+      const paneEl = document.querySelector(".pane.-viewer");
+      const crumb =
+        paneEl?.querySelector<HTMLButtonElement>(".pierre-tree-crumb");
+      const host = paneEl?.querySelector(
+        ".viewer-stage.-tree file-tree-container",
+      );
+      return (
+        crumb?.dataset.path === "site/assets" &&
+        !!host?.shadowRoot?.querySelector(
+          'button[data-type="item"][data-item-path="shape.svg"]',
+        )
+      );
+    });
+    await viewerPage.locator('.pane.-viewer [aria-label="Close pane"]').click();
+    await viewerPage.locator("#action-submit").click();
+    await viewerPage.waitForFunction(
+      () => document.querySelectorAll(".pane.-viewer").length === 0,
     );
 
     // 8. Switching back to a tab with >200 KiB of scrollback suspends rendering

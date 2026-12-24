@@ -189,6 +189,7 @@ func webHandler(o options, store *workspace.Store, assets fs.FS, password string
 	mux.Handle("GET /api/sessions", api)
 	mux.Handle("GET /api/session", api)
 	mux.Handle("GET /api/capabilities", api)
+	mux.Handle("GET /api/directories", api)
 	mux.Handle("POST /api/upload", requireOrigin(api))
 	mux.Handle("GET /api/capture", api)
 	mux.Handle("GET /api/metadata", api)

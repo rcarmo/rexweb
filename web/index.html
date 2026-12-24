@@ -302,6 +302,19 @@
           maxlength="128"
           autocomplete="off"
         />
+        <div
+          id="action-suggestions"
+          class="path-suggestions"
+          role="listbox"
+          aria-label="Matching directories"
+          hidden
+        ></div>
+        <p id="action-typeahead-hint" class="path-suggestions-hint" hidden>
+          <span
+            ><kbd>↑</kbd><kbd>↓</kbd> select · <kbd>Tab</kbd> drill in ·
+            <kbd>Enter</kbd> open</span
+          >
+        </p>
         <div class="dialog-actions">
           <button type="button" data-dismiss>Cancel</button
           ><button id="action-submit" type="submit" class="primary">

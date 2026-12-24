@@ -1,4 +1,9 @@
 import { installPaneDrag } from "./pane-drag";
+import {
+  completeDirectoryInput,
+  highlightDirectoryMatch,
+  resolveSubmittedDirectory,
+} from "./directory-typeahead";
 import { directions, neighbour, type Direction } from "./pane-move";
 import {
   WORKSPACE_THEMES,
@@ -40,7 +45,14 @@ const filter = document.querySelector<HTMLInputElement>("#chooser-filter")!;
 const chooserItems = document.querySelector<HTMLElement>("#chooser-items")!;
 const actionDialog =
   document.querySelector<HTMLDialogElement>("#action-dialog")!;
+const actionForm = document.querySelector<HTMLFormElement>("#action-form")!;
 const actionName = document.querySelector<HTMLInputElement>("#action-name")!;
+const actionSuggestions = document.querySelector<HTMLElement>(
+  "#action-suggestions",
+)!;
+const actionTypeaheadHint = document.querySelector<HTMLElement>(
+  "#action-typeahead-hint",
+)!;
 const appearance = matchMedia("(prefers-color-scheme: dark)");
 
 const panes = new Map<
@@ -102,6 +114,193 @@ let movePicker:
   | { block: string; session: string; window: string; revision: number }
   | undefined;
 let pendingAction: (() => void) | undefined;
+let treeTypeaheadActive = false;
+let treeSuggestions: string[] = [];
+let treeSelectedIndex = -1;
+let treeSuggestionsStale = false;
+let treeMovedDuringLoad = false;
+let treeDebounceTimer: number | undefined;
+let treeRequestController: AbortController | undefined;
+let treeRequestSeq = 0;
+
+function syncTreeActiveOption() {
+  const items =
+    actionSuggestions.querySelectorAll<HTMLElement>(".path-suggestion");
+  items.forEach((el, idx) => {
+    el.setAttribute("aria-selected", String(idx === treeSelectedIndex));
+  });
+  if (
+    treeSelectedIndex >= 0 &&
+    treeSelectedIndex < treeSuggestions.length &&
+    items[treeSelectedIndex]
+  ) {
+    const activeEl = items[treeSelectedIndex]!;
+    actionName.setAttribute("aria-activedescendant", activeEl.id);
+    activeEl.scrollIntoView({ block: "nearest" });
+  } else {
+    actionName.removeAttribute("aria-activedescendant");
+  }
+}
+
+function renderTreeSuggestions(rawQuery: string) {
+  if (!treeTypeaheadActive) return;
+  actionSuggestions.replaceChildren();
+  const currentDir = focusedPaneDirectory();
+  if (!treeSuggestions.length) {
+    const empty = document.createElement("p");
+    empty.className = "path-suggestions-empty";
+    empty.textContent = "No matching directories";
+    actionSuggestions.append(empty);
+    actionSuggestions.hidden = false;
+    actionName.setAttribute("aria-expanded", "false");
+    actionName.removeAttribute("aria-activedescendant");
+    return;
+  }
+  treeSuggestions.forEach((dir, index) => {
+    const option = document.createElement("div");
+    option.className = "path-suggestion";
+    option.id = `action-suggestion-${index}`;
+    option.dataset.path = dir;
+    option.setAttribute("role", "option");
+    option.setAttribute("aria-selected", String(index === treeSelectedIndex));
+    const pathEl = document.createElement("span");
+    pathEl.className = "path-suggestion-path";
+    if (dir === ".") {
+      pathEl.textContent = "./";
+    } else {
+      for (const span of highlightDirectoryMatch(dir, rawQuery)) {
+        if (span.match) {
+          const mark = document.createElement("mark");
+          mark.textContent = span.text;
+          pathEl.append(mark);
+        } else {
+          pathEl.append(document.createTextNode(span.text));
+        }
+      }
+    }
+    option.append(icon("folder-tree"), pathEl);
+    const badgeText =
+      dir === "."
+        ? "Workspace"
+        : currentDir && dir === currentDir
+          ? "Current"
+          : "";
+    if (badgeText) {
+      const badge = document.createElement("small");
+      badge.textContent = badgeText;
+      badge.setAttribute("aria-hidden", "true");
+      option.append(badge);
+    }
+    option.addEventListener("mousedown", (ev) => ev.preventDefault());
+    option.addEventListener("click", () => {
+      actionName.value = dir;
+      actionName.focus();
+      actionName.setSelectionRange(dir.length, dir.length);
+      const drill =
+        dir === "." || dir === "/" || dir.endsWith("/") ? dir : `${dir}/`;
+      void loadTreeSuggestions(drill, dir);
+    });
+    option.addEventListener("dblclick", () => {
+      actionName.value = dir;
+      treeSuggestions = [dir];
+      treeSelectedIndex = 0;
+      treeSuggestionsStale = false;
+      actionForm.requestSubmit();
+    });
+    actionSuggestions.append(option);
+  });
+  actionSuggestions.hidden = false;
+  actionName.setAttribute("aria-expanded", "true");
+  syncTreeActiveOption();
+}
+
+async function loadTreeSuggestions(
+  query: string,
+  highlightSource = query,
+): Promise<string[]> {
+  window.clearTimeout(treeDebounceTimer);
+  treeDebounceTimer = undefined;
+  treeRequestController?.abort();
+  const controller = (treeRequestController = new AbortController());
+  const seq = ++treeRequestSeq;
+  treeMovedDuringLoad = false;
+  actionSuggestions.setAttribute("aria-busy", "true");
+  try {
+    const res = await api<{ directories?: unknown }>(
+      `/api/directories?${new URLSearchParams({ q: query })}`,
+      undefined,
+      controller,
+    );
+    const dirs = Array.isArray(res.directories)
+      ? res.directories.filter((d): d is string => typeof d === "string")
+      : [];
+    if (seq === treeRequestSeq && treeTypeaheadActive) {
+      const prevSelected =
+        treeMovedDuringLoad && treeSelectedIndex >= 0
+          ? treeSuggestions[treeSelectedIndex]
+          : undefined;
+      treeSuggestions = dirs;
+      const preservedIdx = prevSelected ? dirs.indexOf(prevSelected) : -1;
+      treeSelectedIndex =
+        preservedIdx >= 0 ? preservedIdx : dirs.length > 0 ? 0 : -1;
+      treeSuggestionsStale = false;
+      actionSuggestions.removeAttribute("aria-busy");
+      renderTreeSuggestions(highlightSource);
+    }
+    return dirs;
+  } catch {
+    if (
+      seq === treeRequestSeq &&
+      !controller.signal.aborted &&
+      treeTypeaheadActive
+    ) {
+      treeSuggestions = [];
+      treeSelectedIndex = -1;
+      treeSuggestionsStale = false;
+      actionSuggestions.removeAttribute("aria-busy");
+      actionSuggestions.hidden = true;
+      actionName.setAttribute("aria-expanded", "false");
+      actionName.removeAttribute("aria-activedescendant");
+    }
+    return [];
+  } finally {
+    if (treeRequestController === controller) {
+      treeRequestController = undefined;
+    }
+  }
+}
+
+function resetTreeTypeahead(enable: boolean) {
+  window.clearTimeout(treeDebounceTimer);
+  treeDebounceTimer = undefined;
+  treeRequestController?.abort();
+  treeRequestController = undefined;
+  treeRequestSeq++;
+  treeTypeaheadActive = enable;
+  treeSuggestions = [];
+  treeSelectedIndex = -1;
+  treeSuggestionsStale = enable;
+  treeMovedDuringLoad = false;
+  actionSuggestions.replaceChildren();
+  actionSuggestions.removeAttribute("aria-busy");
+  actionSuggestions.hidden = true;
+  actionTypeaheadHint.hidden = !enable;
+  if (enable) {
+    actionName.spellcheck = false;
+    actionName.setAttribute("role", "combobox");
+    actionName.setAttribute("aria-autocomplete", "list");
+    actionName.setAttribute("aria-controls", "action-suggestions");
+    actionName.setAttribute("aria-expanded", "false");
+    actionName.removeAttribute("aria-activedescendant");
+  } else {
+    actionName.spellcheck = true;
+    actionName.removeAttribute("role");
+    actionName.removeAttribute("aria-autocomplete");
+    actionName.removeAttribute("aria-controls");
+    actionName.removeAttribute("aria-expanded");
+    actionName.removeAttribute("aria-activedescendant");
+  }
+}
 
 const themeStorageKey = `rexweb:theme:${new URL(document.baseURI).pathname}`;
 function loadThemePreference(): ThemePreference {
@@ -1494,10 +1693,11 @@ function runCommand(
     actionName.disabled = !naming;
     actionName.maxLength = openingViewer ? 1024 : 128;
     actionName.placeholder = openingTree
-      ? "src, docs, or /path/to/dir"
+      ? "Type to find a directory (e.g. src, docs, or /path)…"
       : openingViewer
         ? "report.html or ."
         : "";
+    resetTreeTypeahead(openingTree);
     const existingMeta = block ? view?.viewer_metadata?.[block] : undefined;
     actionName.value =
       op === "change-viewer"
@@ -1530,13 +1730,63 @@ function runCommand(
     const targetSession = sessionId;
     pendingAction = () => {
       if (openingTree) {
-        const targetDir =
-          actionName.value.trim() || focusedPaneDirectory() || ".";
-        void act("open-viewer", {
-          session: targetSession,
-          path: targetDir,
-          tree: true,
-        });
+        const rawVal = actionName.value;
+        const fallbackDir = focusedPaneDirectory();
+        const snapshotSuggestions = [...treeSuggestions];
+        const snapshotSelected = treeSelectedIndex;
+        const wasStale = treeSuggestionsStale;
+        void (async () => {
+          let chosen: string;
+          if (wasStale) {
+            const controller = new AbortController();
+            const timeout = globalThis.setTimeout(
+              () => controller.abort(),
+              350,
+            );
+            try {
+              const res = await api<{ directories?: unknown }>(
+                `/api/directories?${new URLSearchParams({ q: rawVal })}`,
+                undefined,
+                controller,
+              );
+              const fresh = Array.isArray(res.directories)
+                ? res.directories.filter(
+                    (d): d is string => typeof d === "string",
+                  )
+                : [];
+              chosen = resolveSubmittedDirectory(
+                rawVal,
+                fresh,
+                fresh.length > 0 ? 0 : -1,
+                false,
+                fallbackDir,
+              );
+            } catch {
+              chosen = resolveSubmittedDirectory(
+                rawVal,
+                [],
+                -1,
+                true,
+                fallbackDir,
+              );
+            } finally {
+              globalThis.clearTimeout(timeout);
+            }
+          } else {
+            chosen = resolveSubmittedDirectory(
+              rawVal,
+              snapshotSuggestions,
+              snapshotSelected,
+              false,
+              fallbackDir,
+            );
+          }
+          await act("open-viewer", {
+            session: targetSession,
+            path: chosen,
+            tree: true,
+          });
+        })();
         return;
       }
       if (openingViewer) {
@@ -1557,6 +1807,9 @@ function runCommand(
       });
     };
     actionDialog.showModal();
+    if (openingTree) {
+      void loadTreeSuggestions(actionName.value);
+    }
     if (naming) {
       actionName.focus();
       actionName.select();
@@ -2056,11 +2309,65 @@ chooser.addEventListener("keydown", (event) => {
     buttons[0]?.click();
   }
 });
-document.querySelector("#action-form")!.addEventListener("submit", (event) => {
+actionName.addEventListener("input", () => {
+  if (!treeTypeaheadActive) return;
+  treeSuggestionsStale = true;
+  treeMovedDuringLoad = false;
+  actionSuggestions.setAttribute("aria-busy", "true");
+  window.clearTimeout(treeDebounceTimer);
+  const val = actionName.value;
+  treeDebounceTimer = window.setTimeout(() => {
+    void loadTreeSuggestions(val);
+  }, 35);
+});
+actionName.addEventListener("keydown", (event) => {
+  if (!treeTypeaheadActive || event.isComposing || event.keyCode === 229) {
+    return;
+  }
+  if (
+    (event.key === "ArrowDown" || event.key === "ArrowUp") &&
+    treeSuggestions.length > 0
+  ) {
+    event.preventDefault();
+    treeMovedDuringLoad = true;
+    treeSelectedIndex =
+      event.key === "ArrowDown"
+        ? (treeSelectedIndex + 1) % treeSuggestions.length
+        : treeSelectedIndex <= 0
+          ? treeSuggestions.length - 1
+          : treeSelectedIndex - 1;
+    syncTreeActiveOption();
+    return;
+  }
+  if (
+    event.key === "Tab" &&
+    !event.shiftKey &&
+    !event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !treeSuggestionsStale &&
+    treeSelectedIndex >= 0 &&
+    treeSelectedIndex < treeSuggestions.length
+  ) {
+    const completed = completeDirectoryInput(
+      actionName.value,
+      treeSuggestions[treeSelectedIndex],
+    );
+    if (completed !== null) {
+      event.preventDefault();
+      actionName.value = completed;
+      actionName.setSelectionRange(completed.length, completed.length);
+      treeSuggestionsStale = true;
+      void loadTreeSuggestions(completed);
+    }
+  }
+});
+actionForm.addEventListener("submit", (event) => {
   event.preventDefault();
   const action = pendingAction;
-  actionDialog.close();
+  pendingAction = undefined;
   action?.();
+  if (actionDialog.open) actionDialog.close();
 });
 for (const dialog of [chooser, actionDialog]) {
   dialog
@@ -2081,7 +2388,10 @@ for (const dialog of [chooser, actionDialog]) {
     }
   });
   dialog.addEventListener("close", () => {
-    if (dialog === actionDialog) pendingAction = undefined;
+    if (dialog === actionDialog) {
+      pendingAction = undefined;
+      resetTreeTypeahead(false);
+    }
     focusTerminal();
   });
 }
