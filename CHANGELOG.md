@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add per-terminal-pane text zoom: **Ctrl++ / ⌘+** and **Ctrl+- / ⌘-** step the focused pane's font size (8–32 px, 14 px default), **Ctrl+0 / ⌘0** resets it, with matching command-palette actions. Only the focused pane refits; sizes persist per pane in the browser.
+
 ## 0.7.2 — 2026-12-24
 
 - Accept comma-separated `-public-url` origin allowlists and comma-separated `-tls-cert`/`-tls-key` SNI certificate pairs for dual LAN and Tailscale deployments. HTTP and WebSocket requests match `Host` against the configured origins and enforce strict per-host `Origin` checks, rejecting cross-host requests even between two allowlisted origins.

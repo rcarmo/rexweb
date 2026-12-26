@@ -2039,6 +2039,27 @@ class WebTerminal {
     if (activate && this.workspaceAvailable) this.viewer?.resume();
   }
 
+  /** Current text size in pixels for this pane. */
+  getFontSize(): number {
+    return this.fontSize;
+  }
+
+  /**
+   * Set this pane's text size and refit its grid. The options proxy makes
+   * ghostty-web remeasure cell metrics and re-render; fit() then recomputes
+   * cols/rows for the unchanged pane box, and the resulting onResize frame
+   * tells the server the new PTY size. Other panes are untouched.
+   */
+  setFontSize(fontSize: number): void {
+    if (this.disposed || fontSize === this.fontSize) return;
+    this.fontSize = fontSize;
+    this.terminal.options.fontSize = fontSize;
+    if (this.terminal.textarea)
+      this.terminal.textarea.style.fontSize = `${fontSize}px`;
+    if (!this.replaying) this.fit();
+    this.positionInput();
+  }
+
   /** Set terminal theme dynamically (accesses private renderer) */
   setTheme(theme: ITheme): void {
     // Use the Terminal's options proxy so handleOptionChange fires,
