@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Add per-terminal-pane text zoom: **Ctrl++ / ⌘+** and **Ctrl+- / ⌘-** step the focused pane's font size (8–32 px, 14 px default), **Ctrl+0 / ⌘0** resets it, with matching command-palette actions. Only the focused pane refits; sizes persist per pane in the browser.
+- Improve Rex API revision-12 compatibility for native clients such as Rex Rune ([#13](https://github.com/rcarmo/rexweb/issues/13)): include `config` (`generation` and `hash`) in `server.status` and `session.bootstrap`, `hash` and `diagnostics` in `hosts.list`, `revision` on `session.create` initial windows, `ui: ["terminal"]` on shell blocks, relative focus methods (`session.focus_next_window`, `session.focus_previous_window`, `session.focus_next_pane`, `session.focus_previous_pane`, `session.focus_direction`), `mouse` and `wheel` `block.event` forwarding, and `com.superlogical.terminal` schema fields (`write.bytes_written`, `input`, `modes`, `ports`, `clear`, `reset`, `size.owner`, `process.last_exit`/`user_id`, `program_status.msg`/`updated_at`, and `blob_read.id`/`data`).
+- Repaint only the active visible viewport when reattaching to truncated terminal and Pi sessions: bound `ViewportSnapshot` to active screen coordinates `(0,0)..(cols-1,rows-1)` rather than formatting off-screen scrollback, skip superseded raw replay on alternate-screen and hidden-cursor/Kitty TUI resets (capping plain-shell cold replay to 128 KiB), stream off-screen cached Kitty image uploads (>256 KiB) after `ready`, suppress intermediate `positionInput` reflows during replay, and avoid signalling `SIGWINCH` when only cell pixel metrics change at identical grid dimensions.
 
 ## 0.7.2 — 2026-12-24
 

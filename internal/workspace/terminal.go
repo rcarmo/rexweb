@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -21,6 +22,7 @@ import (
 
 const (
 	historyBytes            = 512 << 10
+	coldResetReplayBytes    = 128 << 10
 	liveBrowserHighWater    = historyBytes - (64 << 10)
 	liveBrowserStallTimeout = 2 * time.Second
 )
@@ -65,22 +67,23 @@ type pane struct {
 }
 
 type attachment struct {
-	Offset     int64    `json:"offset"`
-	Reset      bool     `json:"reset"`
-	Cols       int      `json:"cols,omitempty"`
-	Rows       int      `json:"rows,omitempty"`
-	AltScreen  bool     `json:"alternate_screen,omitempty"`
-	MouseModes []uint16 `json:"mouse_modes,omitempty"`
-	SetModes   []uint16 `json:"set_modes,omitempty"`
-	ResetModes []uint16 `json:"reset_modes,omitempty"`
-	replay     []byte
-	screen     []byte
-	kitty      []byte
-	live       chan paneUpdate
-	wake       chan struct{}
-	size       pty.Winsize
-	truncated  bool
-	exited     bool
+	Offset        int64    `json:"offset"`
+	Reset         bool     `json:"reset"`
+	Cols          int      `json:"cols,omitempty"`
+	Rows          int      `json:"rows,omitempty"`
+	AltScreen     bool     `json:"alternate_screen,omitempty"`
+	MouseModes    []uint16 `json:"mouse_modes,omitempty"`
+	SetModes      []uint16 `json:"set_modes,omitempty"`
+	ResetModes    []uint16 `json:"reset_modes,omitempty"`
+	replay        []byte
+	screen        []byte
+	kitty         []byte
+	kittyDeferred []byte
+	live          chan paneUpdate
+	wake          chan struct{}
+	size          pty.Winsize
+	truncated     bool
+	exited        bool
 }
 
 type paneUpdate struct {
@@ -441,16 +444,31 @@ func (p *pane) attachLocked(offset int64, consumer string, browser bool) attachm
 				a.MouseModes, a.SetModes, a.ResetModes, _ = p.state.TerminalModes()
 			}
 			if altScreen {
-				a.screen, _ = p.state.ScreenSnapshot()
+				a.screen, _ = p.state.ViewportSnapshot()
 			}
 		}
 		if oldest > 0 {
-			a.kitty, _ = p.state.KittySnapshot()
-			if !altScreen && len(a.kitty) > 0 {
-				if screen, err := p.state.ScreenSnapshot(); err == nil && len(screen) > 0 {
-					a.screen = screen
-					a.Offset = p.end
-					a.replay = nil
+			a.kitty, a.kittyDeferred, _ = p.state.KittySnapshotSplit()
+			if !altScreen {
+				if len(a.kitty) > 0 || len(a.kittyDeferred) > 0 || slices.Contains(a.ResetModes, 25) {
+					if screen, err := p.state.ViewportSnapshot(); err == nil && len(screen) > 0 {
+						a.screen = screen
+						a.Offset = p.end
+						a.replay = nil
+					}
+				} else if len(a.replay) > coldResetReplayBytes {
+					skip := len(a.replay) - coldResetReplayBytes
+					tail := a.replay[skip:]
+					if trim := trimDanglingAPC(tail); trim > 0 {
+						skip += trim
+						tail = tail[trim:]
+					}
+					for len(tail) > 0 && (tail[0]&0xc0) == 0x80 {
+						skip++
+						tail = tail[1:]
+					}
+					a.Offset += int64(skip)
+					a.replay = tail
 				}
 			}
 		}
@@ -648,8 +666,12 @@ func (p *pane) resizeForBrowser(owner chan struct{}, cols, rows, width, height i
 	if p.size == size {
 		return nil
 	}
-	if err := pty.Setsize(p.file, &size); err != nil {
-		return err
+	gridChanged := p.size.Cols != size.Cols || p.size.Rows != size.Rows
+	pixelSeeded := p.size.X == 0 && p.size.Y == 0 && (size.X > 0 || size.Y > 0)
+	if gridChanged || pixelSeeded {
+		if err := pty.Setsize(p.file, &size); err != nil {
+			return err
+		}
 	}
 	if p.state != nil {
 		if err := p.state.Resize(uint32(cols), uint32(rows), uint32(width), uint32(height)); err != nil {
@@ -657,7 +679,9 @@ func (p *pane) resizeForBrowser(owner chan struct{}, cols, rows, width, height i
 		}
 	}
 	p.size = size
-	p.sendUpdate(paneUpdate{size: &size})
+	if gridChanged || pixelSeeded {
+		p.sendUpdate(paneUpdate{size: &size})
+	}
 	return nil
 }
 

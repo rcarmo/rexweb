@@ -266,3 +266,51 @@ func TestServerPNGDecoderAcknowledgesImages(t *testing.T) {
 		t.Fatalf("PNG acknowledgement: %q", reply)
 	}
 }
+
+func TestViewportSnapshotExcludesScrollback(t *testing.T) {
+	engine := testEngine(t)
+	state, err := engine.NewTerminal(context.Background(), 60, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+
+	var chunk bytes.Buffer
+	chunk.WriteString("OFFSCREEN-ROW-START\r\n")
+	line := "\x1b[38;2;120;180;240m\x1b[48;2;20;24;32m" + strings.Repeat("S", 50) + "\x1b[0m\r\n"
+	for range 1200 {
+		chunk.WriteString(line)
+		if chunk.Len() > 32<<10 {
+			if _, err := state.Feed(chunk.Bytes()); err != nil {
+				t.Fatal(err)
+			}
+			chunk.Reset()
+		}
+	}
+	chunk.WriteString("\x1b[?25lVISIBLE-VIEWPORT-END")
+	if _, err := state.Feed(chunk.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+
+	fullText, err := state.Capture("text", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(fullText, []byte("OFFSCREEN-ROW-START")) {
+		t.Fatal("Capture lost scrollback")
+	}
+
+	snap, err := state.ViewportSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(snap, []byte("OFFSCREEN-ROW-START")) {
+		t.Fatalf("ViewportSnapshot included off-screen scrollback (%d bytes)", len(snap))
+	}
+	if !bytes.Contains(snap, []byte("VISIBLE-VIEWPORT-END")) || !bytes.Contains(snap, []byte("\x1b[?25l")) {
+		t.Fatalf("ViewportSnapshot missed visible viewport or cursor mode: %q", snap)
+	}
+	if len(snap) > 32<<10 {
+		t.Fatalf("ViewportSnapshot unexpectedly large: %d bytes", len(snap))
+	}
+}

@@ -287,6 +287,7 @@ func (s *rexServer) status(count int) fields {
 	return fields{
 		"pid": os.Getpid(), "instance_id": s.instance, "host_id": s.store.hostID, "started_at": s.started,
 		"exit_empty": false, "session_count": count, "api_revision": rexRevision, "api_min_revision": rexRevision,
+		"config": fields{"generation": 1, "hash": ""},
 	}
 }
 
@@ -304,6 +305,7 @@ type rexArgs struct {
 	After       string          `json:"after_block_id"`
 	Ratio       float64         `json:"ratio"`
 	Focus       *bool           `json:"focus"`
+	Wrap        *bool           `json:"wrap"`
 	Mode        string          `json:"mode"`
 	Method      string          `json:"method"`
 	Args        json.RawMessage `json:"args"`
@@ -437,7 +439,7 @@ func (s *rexServer) call(c *rexClient, method string, payload json.RawMessage) (
 		}
 		return fields{"principal": fields{"kind": kind, "transport": transport, "display": kind}}, nil
 	case "hosts.list":
-		return fields{"hosts": []fields{}}, nil
+		return fields{"hosts": []fields{}, "hash": "", "diagnostics": []fields{}}, nil
 	case "client.keymap":
 		return s.keymap(payload)
 	case "block_creator.list":
@@ -493,7 +495,8 @@ func (s *rexServer) call(c *rexClient, method string, payload json.RawMessage) (
 	switch method {
 	case "session.destroy", "session.set_label", "session.set_window_label", "session.set_block_label", "session.new_window",
 		"session.focus_window", "session.focus_block", "session.close_window", "block.close",
-		"session.new_split", "session.resize_pane":
+		"session.new_split", "session.resize_pane",
+		"session.focus_next_window", "session.focus_previous_window", "session.focus_next_pane", "session.focus_previous_pane", "session.focus_direction":
 		return s.mutate(method, a)
 	case "session.describe_block", "session.list_blocks":
 		return s.describeBlocks(a, method == "session.describe_block")
@@ -601,6 +604,9 @@ func (s *rexServer) mutate(method string, a rexArgs) (fields, error) {
 		"session.set_block_label": "rename-block",
 		"session.new_window":      "new-window", "session.focus_window": "focus-window", "session.focus_block": "focus-block",
 		"session.close_window": "close-window", "block.close": "close-block", "session.new_split": "split", "session.resize_pane": "resize-split",
+		"session.focus_next_window": "focus-next-window", "session.focus_previous_window": "focus-previous-window",
+		"session.focus_next_pane": "focus-next-pane", "session.focus_previous_pane": "focus-previous-pane",
+		"session.focus_direction": "focus-direction",
 	}
 	if (method == "session.new_window" || method == "session.new_split") && !a.Layout.supported() {
 		return nil, unsupported("only a single interactive shell or viewer block can be opened")
@@ -634,7 +640,7 @@ func (s *rexServer) mutate(method string, a rexArgs) (fields, error) {
 	s.store.mu.Unlock()
 	act := action{
 		Op: ops[method], Session: a.Session, Window: windowID, Block: blockID,
-		Label: a.Label, WindowLabel: a.WindowLabel, Side: a.Side, Focus: a.Focus,
+		Label: a.Label, WindowLabel: a.WindowLabel, Side: a.Side, Focus: a.Focus, Wrap: a.Wrap,
 		Direction: a.Direction, Before: a.Before, After: a.After, Ratio: a.Ratio,
 		SandboxCaller: sandboxCaller,
 	}

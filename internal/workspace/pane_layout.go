@@ -21,6 +21,16 @@ func (s *Store) changePaneLayoutLocked(a action) (fields, error) {
 		return s.movePaneToNewTabLocked(item, a)
 	case "swap-blocks":
 		return s.swapPanesLocked(item, a)
+	case "focus-next-window":
+		return s.stepWindowFocusLocked(item, 1, a.Wrap != nil && *a.Wrap)
+	case "focus-previous-window":
+		return s.stepWindowFocusLocked(item, -1, a.Wrap != nil && *a.Wrap)
+	case "focus-next-pane":
+		return s.stepPaneFocusLocked(item, 1, a.Wrap != nil && *a.Wrap)
+	case "focus-previous-pane":
+		return s.stepPaneFocusLocked(item, -1, a.Wrap != nil && *a.Wrap)
+	case "focus-direction":
+		return s.focusDirectionLocked(item, a.Direction, a.Wrap != nil && *a.Wrap)
 	default:
 		return s.zoomPaneLocked(item, a)
 	}
@@ -261,4 +271,158 @@ func (s *Store) zoomPaneLocked(item *session, a action) (fields, error) {
 		s.paneLayoutChanged(item, item.active)
 	}
 	return fields{"block_id": w.focused, "zoomed": want, "revision": item.rev}, nil
+}
+
+func (s *Store) stepWindowFocusLocked(item *session, delta int, wrap bool) (fields, error) {
+	if len(item.tabs) <= 1 {
+		return fields{"revision": item.rev}, nil
+	}
+	index := slices.IndexFunc(item.tabs, func(w *window) bool { return w.id == item.active })
+	if index < 0 {
+		index = 0
+	}
+	next := index + delta
+	if next < 0 || next >= len(item.tabs) {
+		if !wrap {
+			return fields{"revision": item.rev}, nil
+		}
+		next = (next + len(item.tabs)) % len(item.tabs)
+	}
+	if item.tabs[next].id != item.active {
+		old := item.active
+		item.active = item.tabs[next].id
+		s.paneLayoutChanged(item, old)
+	}
+	return fields{"revision": item.rev}, nil
+}
+
+func (s *Store) stepPaneFocusLocked(item *session, delta int, wrap bool) (fields, error) {
+	index := slices.IndexFunc(item.tabs, func(w *window) bool { return w.id == item.active })
+	if index < 0 {
+		return fields{"revision": item.rev}, nil
+	}
+	w := item.tabs[index]
+	var order []string
+	w.root.eachBlock(func(id string) { order = append(order, id) })
+	if len(order) <= 1 {
+		return fields{"revision": item.rev}, nil
+	}
+	cur := slices.Index(order, w.focused)
+	if cur < 0 {
+		cur = 0
+	}
+	next := cur + delta
+	if next < 0 || next >= len(order) {
+		if !wrap {
+			return fields{"revision": item.rev}, nil
+		}
+		next = (next + len(order)) % len(order)
+	}
+	if order[next] != w.focused {
+		w.focusPane(order[next])
+		s.paneLayoutChanged(item, item.active)
+	}
+	return fields{"revision": item.rev}, nil
+}
+
+func (n *node) leafRects(r rect, out map[string]rect) {
+	if n == nil {
+		return
+	}
+	if n.block != "" {
+		out[n.block] = r
+		return
+	}
+	before, after := r, r
+	axis := 0
+	if n.direction == "vertical" {
+		axis = 1
+	}
+	before[axis+2] = r[axis+2] * n.ratio
+	after[axis] += before[axis+2]
+	after[axis+2] -= before[axis+2]
+	n.before.leafRects(before, out)
+	n.after.leafRects(after, out)
+}
+
+func (s *Store) focusDirectionLocked(item *session, dir string, wrap bool) (fields, error) {
+	switch dir {
+	case "left", "right", "up", "down":
+	default:
+		return nil, invalid("direction")
+	}
+	index := slices.IndexFunc(item.tabs, func(w *window) bool { return w.id == item.active })
+	if index < 0 {
+		return fields{"revision": item.rev}, nil
+	}
+	w := item.tabs[index]
+	rects := make(map[string]rect)
+	w.root.leafRects(rect{0, 0, 1, 1}, rects)
+	cur, ok := rects[w.focused]
+	if !ok || len(rects) <= 1 {
+		return fields{"revision": item.rev}, nil
+	}
+	const eps = 1e-9
+	var order []string
+	w.root.eachBlock(func(id string) { order = append(order, id) })
+
+	pick := func(wrapped bool) string {
+		bestID := ""
+		bestDist := 1e9
+		bestOverlap := -1.0
+		for _, id := range order {
+			if id == w.focused {
+				continue
+			}
+			cand := rects[id]
+			var dist, overlap float64
+			switch dir {
+			case "left":
+				overlap = min(cur[1]+cur[3], cand[1]+cand[3]) - max(cur[1], cand[1])
+				if !wrapped {
+					dist = cur[0] - (cand[0] + cand[2])
+				} else {
+					dist = 1.0 - (cand[0] + cand[2])
+				}
+			case "right":
+				overlap = min(cur[1]+cur[3], cand[1]+cand[3]) - max(cur[1], cand[1])
+				if !wrapped {
+					dist = cand[0] - (cur[0] + cur[2])
+				} else {
+					dist = cand[0]
+				}
+			case "up":
+				overlap = min(cur[0]+cur[2], cand[0]+cand[2]) - max(cur[0], cand[0])
+				if !wrapped {
+					dist = cur[1] - (cand[1] + cand[3])
+				} else {
+					dist = 1.0 - (cand[1] + cand[3])
+				}
+			case "down":
+				overlap = min(cur[0]+cur[2], cand[0]+cand[2]) - max(cur[0], cand[0])
+				if !wrapped {
+					dist = cand[1] - (cur[1] + cur[3])
+				} else {
+					dist = cand[1]
+				}
+			}
+			if overlap <= eps || dist < -eps {
+				continue
+			}
+			if dist < bestDist-eps || (dist <= bestDist+eps && overlap > bestOverlap) {
+				bestID, bestDist, bestOverlap = id, dist, overlap
+			}
+		}
+		return bestID
+	}
+
+	target := pick(false)
+	if target == "" && wrap {
+		target = pick(true)
+	}
+	if target != "" && target != w.focused {
+		w.focusPane(target)
+		s.paneLayoutChanged(item, item.active)
+	}
+	return fields{"revision": item.rev}, nil
 }

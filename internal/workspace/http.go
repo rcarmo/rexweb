@@ -312,6 +312,12 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if a.AltScreen && len(a.screen) > 0 && len(a.replay) > 0 {
+		// Authoritative ScreenSnapshot covers the entire visible alternate buffer;
+		// avoid transmitting and parsing 512 KiB of superseded TUI output first.
+		a.Offset += int64(len(a.replay))
+		a.replay = nil
+	}
 	if writeJSON(ws, "stream", a) != nil {
 		return
 	}
@@ -350,6 +356,17 @@ func (s *Store) terminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.redrawTruncatedBrowser(a)
+	if len(a.kittyDeferred) > 0 {
+		const deferredFrameBytes = 64 << 10
+		for start := 0; start < len(a.kittyDeferred); start += deferredFrameBytes {
+			chunk := string(a.kittyDeferred[start:min(start+deferredFrameBytes, len(a.kittyDeferred))])
+			if writeJSON(ws, "kitty", chunk) != nil {
+				return
+			}
+			p.noteBrowserProgress(a.wake)
+		}
+		a.kittyDeferred = nil
+	}
 
 	// Control pongs keep idle browsers attached. Valid browser messages also
 	// prove the peer is alive, even when a relay handles control frames itself.

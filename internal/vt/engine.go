@@ -96,13 +96,14 @@ func (a manifest) field(name, key string) (abiField, error) {
 }
 
 type Status struct {
-	ID       string `json:"id"`
-	App      string `json:"app"`
-	Title    string `json:"title"`
-	Message  string `json:"message"`
-	State    string `json:"state"`
-	Kind     string `json:"kind"`
-	Progress int    `json:"progress"`
+	ID        string `json:"id"`
+	App       string `json:"app"`
+	Title     string `json:"title"`
+	Message   string `json:"message"`
+	State     string `json:"state"`
+	Kind      string `json:"kind"`
+	Progress  int    `json:"progress"`
+	UpdatedAt string `json:"updated_at,omitempty"`
 }
 type Prompt struct {
 	Line     uint32 `json:"line"`
@@ -190,7 +191,7 @@ func (e *Engine) NewTerminal(ctx context.Context, cols, rows uint32) (_ *State, 
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range []string{"ghostty_type_json", "ghostty_wasm_alloc", "ghostty_wasm_free", "ghostty_wasm_alloc_opaque", "ghostty_wasm_free_opaque", "ghostty_terminal_new", "ghostty_terminal_free", "ghostty_terminal_set", "ghostty_terminal_get", "ghostty_terminal_vt_write", "ghostty_terminal_resize", "ghostty_alloc", "ghostty_free", "ghostty_sys_set", "ghostty_formatter_terminal_new", "ghostty_formatter_set", "ghostty_formatter_format_buf", "ghostty_formatter_free", "ghostty_kitty_graphics_get", "ghostty_kitty_graphics_image", "ghostty_kitty_graphics_image_get", "ghostty_kitty_graphics_placement_iterator_new", "ghostty_kitty_graphics_placement_iterator_free", "ghostty_kitty_graphics_placement_next", "ghostty_kitty_graphics_placement_get", "ghostty_kitty_graphics_placement_render_info"} {
+	for _, name := range []string{"ghostty_type_json", "ghostty_wasm_alloc", "ghostty_wasm_free", "ghostty_wasm_alloc_opaque", "ghostty_wasm_free_opaque", "ghostty_terminal_new", "ghostty_terminal_free", "ghostty_terminal_set", "ghostty_terminal_get", "ghostty_terminal_grid_ref", "ghostty_terminal_vt_write", "ghostty_terminal_resize", "ghostty_alloc", "ghostty_free", "ghostty_sys_set", "ghostty_formatter_terminal_new", "ghostty_formatter_set", "ghostty_formatter_format_buf", "ghostty_formatter_free", "ghostty_kitty_graphics_get", "ghostty_kitty_graphics_image", "ghostty_kitty_graphics_image_get", "ghostty_kitty_graphics_placement_iterator_new", "ghostty_kitty_graphics_placement_iterator_free", "ghostty_kitty_graphics_placement_next", "ghostty_kitty_graphics_placement_get", "ghostty_kitty_graphics_placement_render_info"} {
 		fn := s.module.ExportedFunction(name)
 		if fn == nil {
 			return nil, fmt.Errorf("missing Ghostty export %s", name)
@@ -413,7 +414,16 @@ func (s *State) programStatus(_ context.Context, _ api.Module, _ uint32, _ uint3
 		s.callbackErr = errors.New("invalid program status")
 		return
 	}
-	record := Status{State: s.enumName("GhosttyProgramStatusState", state), Kind: s.enumName("GhosttyProgramStatusKind", kind), Progress: int(int8(p)), ID: s.stringAt(s.member(ptr, t, "id"), 128), App: s.stringAt(s.member(ptr, t, "app"), 128), Title: s.stringAt(s.member(ptr, t, "title"), 256), Message: s.stringAt(s.member(ptr, t, "message"), 1024)}
+	record := Status{
+		State:     s.enumName("GhosttyProgramStatusState", state),
+		Kind:      s.enumName("GhosttyProgramStatusKind", kind),
+		Progress:  int(int8(p)),
+		ID:        s.stringAt(s.member(ptr, t, "id"), 128),
+		App:       s.stringAt(s.member(ptr, t, "app"), 128),
+		Title:     s.stringAt(s.member(ptr, t, "title"), 256),
+		Message:   s.stringAt(s.member(ptr, t, "message"), 1024),
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}
 	if record.State == "clear" {
 		delete(s.records, record.ID)
 	} else if _, exists := s.records[record.ID]; exists || len(s.records) < 32 {
@@ -662,16 +672,111 @@ func (s *State) Info() Info {
 	return result
 }
 func (s *State) Capture(format string, trim, unwrap bool) ([]byte, error) {
-	return s.capture(format, trim, unwrap, 4095)
+	return s.capture(format, trim, unwrap, 4095, false)
 }
 
-// ScreenSnapshot serialises the active terminal screen, modes, tabstops and
-// cursor state without overriding the client's 256-colour palette.
+// ScreenSnapshot serialises the terminal buffer, modes, tabstops and cursor
+// state without overriding the client's 256-colour palette.
 func (s *State) ScreenSnapshot() ([]byte, error) {
-	return s.capture("vt", false, false, 4094)
+	return s.capture("vt", false, false, 4094, false)
 }
 
-func (s *State) capture(format string, trim, unwrap bool, vtExtras uint32) ([]byte, error) {
+// ViewportSnapshot serialises only the active visible terminal viewport (0,0 to
+// cols-1,rows-1), modes, tabstops and cursor state without formatting
+// off-screen scrollback or overriding the client's 256-colour palette.
+func (s *State) ViewportSnapshot() ([]byte, error) {
+	return s.capture("vt", false, false, 4094, true)
+}
+
+func (s *State) setActiveScreenSelection(ctx context.Context, formatter uint32) (func(), error) {
+	noop := func() {}
+	if s.cols == 0 || s.rows == 0 {
+		return noop, nil
+	}
+	pointABI, okP := s.abi.Types["GhosttyPoint"]
+	selABI, okS := s.abi.Types["GhosttySelection"]
+	if !okP || !okS || pointABI.Size == 0 || selABI.Size == 0 {
+		return noop, errors.New("missing Ghostty selection ABI")
+	}
+	activeTag, err := s.abi.value("GhosttyPointTag", "ACTIVE")
+	if err != nil {
+		return noop, err
+	}
+	tagField, err := s.abi.field("GhosttyPoint", "tag")
+	if err != nil {
+		return noop, err
+	}
+	valField, err := s.abi.field("GhosttyPoint", "value")
+	if err != nil {
+		return noop, err
+	}
+	coordField, err := s.abi.field("GhosttyPointValue", "coordinate")
+	if err != nil {
+		return noop, err
+	}
+	xField, err := s.abi.field("GhosttyPointCoordinate", "x")
+	if err != nil {
+		return noop, err
+	}
+	yField, err := s.abi.field("GhosttyPointCoordinate", "y")
+	if err != nil {
+		return noop, err
+	}
+	startField, err := s.abi.field("GhosttySelection", "start")
+	if err != nil {
+		return noop, err
+	}
+	endField, err := s.abi.field("GhosttySelection", "end")
+	if err != nil {
+		return noop, err
+	}
+	selOpt, err := s.abi.value("GhosttyFormatterOption", "SELECTION")
+	if err != nil {
+		return noop, err
+	}
+
+	ptPtr, err := s.alloc(ctx, pointABI.Size)
+	if err != nil {
+		return noop, err
+	}
+	defer s.free(ctx, ptPtr, pointABI.Size)
+
+	selPtr, err := s.alloc(ctx, selABI.Size)
+	if err != nil {
+		return noop, err
+	}
+	cleanup := func() { s.free(ctx, selPtr, selABI.Size) }
+
+	mem := s.module.Memory()
+	if rawSel, ok := mem.Read(selPtr, selABI.Size); ok {
+		clear(rawSel)
+	}
+	coordBase := ptPtr + valField.Offset + coordField.Offset
+	writePoint := func(col uint16, row uint32, outRef uint32) error {
+		if rawPt, ok := mem.Read(ptPtr, pointABI.Size); ok {
+			clear(rawPt)
+		}
+		s.put32(ptPtr+tagField.Offset, uint32(activeTag))
+		mem.WriteUint16Le(coordBase+xField.Offset, col)
+		s.put32(coordBase+yField.Offset, row)
+		return s.result(ctx, "ghostty_terminal_grid_ref", uint64(s.terminal), uint64(ptPtr), uint64(outRef))
+	}
+	if err := writePoint(0, 0, selPtr+startField.Offset); err != nil {
+		cleanup()
+		return noop, err
+	}
+	if err := writePoint(uint16(s.cols-1), s.rows-1, selPtr+endField.Offset); err != nil {
+		cleanup()
+		return noop, err
+	}
+	if err := s.result(ctx, "ghostty_formatter_set", uint64(formatter), selOpt, uint64(selPtr)); err != nil {
+		cleanup()
+		return noop, err
+	}
+	return cleanup, nil
+}
+
+func (s *State) capture(format string, trim, unwrap bool, vtExtras uint32, activeOnly bool) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -712,6 +817,13 @@ func (s *State) capture(format string, trim, unwrap bool, vtExtras uint32) ([]by
 		if err = s.result(ctx, "ghostty_formatter_set", uint64(formatter), key, uint64(s.scratch)); err != nil {
 			return nil, err
 		}
+	}
+	if activeOnly {
+		freeSel, selErr := s.setActiveScreenSelection(ctx, formatter)
+		if selErr != nil {
+			return nil, selErr
+		}
+		defer freeSel()
 	}
 	status, err := s.call(ctx, "ghostty_formatter_format_buf", uint64(formatter), 0, 0, uint64(s.scratch))
 	if err != nil {

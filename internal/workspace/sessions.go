@@ -244,6 +244,7 @@ type action struct {
 	Ratio          float64 `json:"ratio"`
 	Side           string  `json:"side"`
 	Focus          *bool   `json:"focus"`
+	Wrap           *bool   `json:"wrap"`
 	WindowLabel    string  `json:"window_label"`
 	Flavor         string  `json:"flavor"`
 	Path           string  `json:"path"`
@@ -270,7 +271,9 @@ func (s *Store) mutateAndNotifyLocked(a action) (fields, error) {
 		}
 		a.Op = "create"
 	}
-	if a.Op == "move-block" || a.Op == "move-block-to-new-tab" || a.Op == "swap-blocks" || a.Op == "zoom-block" {
+	switch a.Op {
+	case "move-block", "move-block-to-new-tab", "swap-blocks", "zoom-block",
+		"focus-next-window", "focus-previous-window", "focus-next-pane", "focus-previous-pane", "focus-direction":
 		return s.changePaneLayoutLocked(a)
 	}
 	result, err := s.mutateLocked(a)
@@ -368,7 +371,7 @@ func (s *Store) mutateLocked(a action) (fields, error) {
 		}
 		tab := item.addBlockWindow(blockID, defaultWinName, a.WindowLabel)
 		s.sessions = append(s.sessions, item)
-		return fields{"session_id": item.ID, "initial_windows": []fields{createdWindow(tab)}}, nil
+		return fields{"session_id": item.ID, "initial_windows": []fields{createdWindow(tab, item.rev)}}, nil
 	}
 	item := s.find(a.Session)
 	if item == nil {
@@ -394,7 +397,7 @@ func (s *Store) mutateLocked(a action) (fields, error) {
 			return nil, err
 		}
 		active := item.active
-		result = createdWindow(item.addBlockWindow(blockID, defaultWinName, a.WindowLabel))
+		result = createdWindow(item.addBlockWindow(blockID, defaultWinName, a.WindowLabel), item.rev+1)
 		if active != "" && a.Focus != nil && !*a.Focus {
 			item.active = active
 		}
@@ -435,7 +438,7 @@ func (s *Store) mutateLocked(a action) (fields, error) {
 				return nil, err
 			}
 			active := item.active
-			result = createdWindow(item.addBlockWindow(blockID, defaultWinName, a.WindowLabel))
+			result = createdWindow(item.addBlockWindow(blockID, defaultWinName, a.WindowLabel), item.rev+1)
 			if active != "" && a.Focus != nil && !*a.Focus {
 				item.active = active
 			}
@@ -594,8 +597,8 @@ func validDirection(direction string) bool {
 	return direction == "horizontal" || direction == "vertical"
 }
 
-func createdWindow(w *window) fields {
-	return fields{"window_id": w.id, "block_ids": []string{w.focused}}
+func createdWindow(w *window, rev uint64) fields {
+	return fields{"window_id": w.id, "block_ids": []string{w.focused}, "revision": rev}
 }
 
 func (s *session) findPane(id string) (int, **node) {
@@ -745,6 +748,7 @@ func (s *session) view(host string) fields {
 				}
 			}
 			block["creator_name"], block["flavor"], block["host_id"] = rexTerminalCreator, rexShellFlavor, host
+			block["ui"] = []string{"terminal"}
 		}
 		tab := fields{"window_id": w.id, "label": w.label, "focused_block_id": w.focused,
 			"layers": []fields{{"layer_id": w.layerID, "kind": "tiled", "bounds": rect{0, 0, 1, 1}, "layout": layout, "blocks": blocks}}}

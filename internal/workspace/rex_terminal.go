@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -337,8 +339,110 @@ func (p *pane) modes() terminalModes {
 	return terminalModes{cursor: p.vt.cursor, paste: p.vt.paste, focus: p.vt.focus}
 }
 
+func (p *pane) mouseModes() []uint16 {
+	p.mu.Lock()
+	state := p.state
+	failed := p.stateErr != nil
+	p.mu.Unlock()
+	if state == nil || failed {
+		return nil
+	}
+	modes, _ := state.MouseModes()
+	return modes
+}
+
+func (p *pane) terminalScreenAndModes() (string, []fields) {
+	p.mu.Lock()
+	state := p.state
+	failed := p.stateErr != nil
+	fallback := p.vt
+	p.mu.Unlock()
+
+	screen := "primary"
+	enabled := map[uint16]bool{
+		1:    fallback.cursor,
+		7:    true,
+		25:   true,
+		1004: fallback.focus,
+		2004: fallback.paste,
+	}
+	if state != nil && !failed {
+		if alt, err := state.AlternateScreen(); err == nil && alt {
+			screen = "alternate"
+		}
+		if mouse, set, reset, err := state.TerminalModes(); err == nil {
+			enabled = map[uint16]bool{7: true, 25: true}
+			for _, m := range mouse {
+				enabled[m] = true
+			}
+			for _, m := range set {
+				enabled[m] = true
+			}
+			for _, m := range reset {
+				enabled[m] = false
+			}
+		}
+	}
+	defs := []struct {
+		num  uint16
+		name string
+		def  bool
+	}{
+		{1, "cursor_keys", false},
+		{7, "wraparound", true},
+		{9, "x10_mouse", false},
+		{25, "cursor_visible", true},
+		{1000, "normal_mouse", false},
+		{1002, "button_mouse", false},
+		{1003, "any_mouse", false},
+		{1004, "focus_event", false},
+		{1006, "sgr_mouse", false},
+		{2004, "bracketed_paste", false},
+	}
+	out := make([]fields, 0, len(defs))
+	for _, d := range defs {
+		entry := fields{"name": d.name, "number": d.num, "set": enabled[d.num]}
+		if d.def {
+			entry["default"] = true
+		}
+		out = append(out, entry)
+	}
+	return screen, out
+}
+
+func sanitizePasteText(raw string, bracketed bool) string {
+	text := strings.Map(func(r rune) rune {
+		if r == '\n' {
+			return '\r'
+		}
+		if (r < 32 && r != '\t' && r != '\r') || r == 127 {
+			return ' '
+		}
+		return r
+	}, strings.ReplaceAll(raw, "\r\n", "\n"))
+	if text != "" && bracketed {
+		text = "\x1b[200~" + text + "\x1b[201~"
+	}
+	return text
+}
+
+func encodeNamedKeySpec(spec string, cursorApplication bool) string {
+	parts := strings.Split(strings.ToLower(strings.TrimSpace(spec)), "+")
+	if len(parts) == 0 || parts[len(parts)-1] == "" {
+		return ""
+	}
+	keyName := parts[len(parts)-1]
+	mods := strings.Join(parts[:len(parts)-1], "+")
+	k := rexKey{Key: keyName, Mods: mods, Action: "press"}
+	if len(keyName) == 1 {
+		k.Text = keyName
+		k.Unshifted = int(keyName[0])
+	}
+	return k.encode(cursorApplication)
+}
+
 func (s *rexServer) terminalCall(c *rexClient, method string, a rexArgs) (fields, error) {
-	p := s.store.lookupRexPane(a.Session, a.Block)
+	p, paneOwner := s.store.lookupRexPaneWithOwner(a.Session, a.Block)
 	if p == nil {
 		return nil, missing("pane")
 	}
@@ -360,7 +464,12 @@ func (s *rexServer) terminalCall(c *rexClient, method string, a rexArgs) (fields
 	}
 
 	var args struct {
-		Data     string `json:"data"`
+		Data  string `json:"data"`
+		Parts []struct {
+			Text  *string `json:"text"`
+			Paste *string `json:"paste"`
+			Key   *string `json:"key"`
+		} `json:"parts"`
 		Format   string `json:"format"`
 		Trim     bool   `json:"trim"`
 		Unwrap   bool   `json:"unwrap"`
@@ -397,7 +506,39 @@ func (s *rexServer) terminalCall(c *rexClient, method string, a rexArgs) (fields
 		if len(args.Data) > 64<<10 {
 			return nil, invalid("terminal input length")
 		}
-		return fields{}, send(args.Data)
+		if err := send(args.Data); err != nil {
+			return nil, err
+		}
+		return fields{"bytes_written": len(args.Data)}, nil
+	case "input":
+		modes := p.modes()
+		var combined strings.Builder
+		for _, part := range args.Parts {
+			count := 0
+			if part.Text != nil {
+				count++
+				combined.WriteString(*part.Text)
+			}
+			if part.Paste != nil {
+				count++
+				combined.WriteString(sanitizePasteText(*part.Paste, modes.paste))
+			}
+			if part.Key != nil {
+				count++
+				combined.WriteString(encodeNamedKeySpec(*part.Key, modes.cursor))
+			}
+			if count != 1 {
+				return nil, invalid("input part")
+			}
+			if combined.Len() > 64<<10 {
+				return nil, invalid("terminal input length")
+			}
+		}
+		encoded := combined.String()
+		if err := send(encoded); err != nil {
+			return nil, err
+		}
+		return fields{"bytes_written": len(encoded)}, nil
 	case "resize":
 		if args.Cols < 2 || args.Cols > 500 || args.Rows < 1 || args.Rows > 500 ||
 			args.Width < 0 || args.Width > 1024 || args.Height < 0 || args.Height > 1024 {
@@ -409,10 +550,21 @@ func (s *rexServer) terminalCall(c *rexClient, method string, a rexArgs) (fields
 		return fields{}, p.resizeCells(args.Cols, args.Rows, args.Width, args.Height)
 	case "size":
 		size := p.currentSize()
+		var owner any
+		if paneOwner != "" {
+			owner = paneOwner
+		}
 		return fields{"columns": size.Cols, "rows": size.Rows, "cell_width_px": size.X / size.Cols,
-			"cell_height_px": size.Y / size.Rows, "desired": []fields{}}, nil
+			"cell_height_px": size.Y / size.Rows, "owner": owner, "desired": []fields{}}, nil
 	case "input_mode":
 		return p.inputMode()
+	case "modes":
+		screen, modes := p.terminalScreenAndModes()
+		return fields{"screen": screen, "modes": modes}, nil
+	case "ports":
+		return fields{"status": "unsupported", "ports": []fields{}, "processes": []fields{}}, nil
+	case "clear", "reset":
+		return fields{}, nil
 	case "title":
 		return fields{"title": p.metadata().Title}, nil
 	case "pwd":
@@ -422,9 +574,13 @@ func (s *rexServer) terminalCall(c *rexClient, method string, a rexArgs) (fields
 		}
 		return fields{"pwd": pwd}, nil
 	case "process":
-		child := fields{"pid": p.process.Pid, "name": filepath.Base(s.store.shell), "path": s.store.shell,
+		var lastExit any
+		if p.ended() {
+			lastExit = fields{"exit_code": p.exitStatus()}
+		}
+		child := fields{"pid": p.process.Pid, "user_id": os.Getuid(), "name": filepath.Base(s.store.shell), "path": s.store.shell,
 			"cwd": s.store.sandbox.Root()}
-		return fields{"child": child, "foreground": child, "ancestors": []fields{}, "home": s.store.sandbox.Home()}, nil
+		return fields{"last_exit": lastExit, "child": child, "foreground": child, "ancestors": []fields{}, "home": s.store.sandbox.Home()}, nil
 	case "program_status":
 		records := []fields{}
 		for _, record := range p.metadata().Records {
@@ -435,7 +591,15 @@ func (s *rexServer) terminalCall(c *rexClient, method string, a rexArgs) (fields
 			if record.Progress >= 0 {
 				progress = record.Progress
 			}
-			records = append(records, fields{"state": record.State, "kind": kind, "progress": progress, "id": record.ID, "app": record.App, "title": record.Title, "message": record.Message})
+			updatedAt := record.UpdatedAt
+			if updatedAt == "" {
+				updatedAt = s.started.Format(time.RFC3339Nano)
+			}
+			records = append(records, fields{
+				"state": record.State, "kind": kind, "progress": progress,
+				"id": record.ID, "app": record.App, "title": record.Title,
+				"msg": record.Message, "message": record.Message, "updated_at": updatedAt,
+			})
 		}
 		return fields{"records": records}, nil
 	case "set_theme":
@@ -446,11 +610,16 @@ func (s *rexServer) terminalCall(c *rexClient, method string, a rexArgs) (fields
 }
 
 func (s *Store) lookupRexPane(sessionID, blockID string) *pane {
+	p, _ := s.lookupRexPaneWithOwner(sessionID, blockID)
+	return p
+}
+
+func (s *Store) lookupRexPaneWithOwner(sessionID, blockID string) (*pane, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	item := s.find(sessionID)
 	if item == nil {
-		return nil
+		return nil, ""
 	}
 	if blockID == "" {
 		for _, w := range item.tabs {
@@ -460,7 +629,44 @@ func (s *Store) lookupRexPane(sessionID, blockID string) *pane {
 			}
 		}
 	}
-	return item.panes[blockID]
+	p := item.panes[blockID]
+	if p == nil {
+		return nil, ""
+	}
+	return p, p.owner
+}
+
+func encodeMouseSequence(sgr bool, code, x, y int, release bool) string {
+	cx, cy := max(1, x+1), max(1, y+1)
+	if sgr {
+		final := byte('M')
+		if release {
+			final = 'm'
+		}
+		return fmt.Sprintf("\x1b[<%d;%d;%d%c", code, cx, cy, final)
+	}
+	if cx > 223 || cy > 223 {
+		return ""
+	}
+	b := code
+	if release {
+		b = (code &^ 3) | 3
+	}
+	return string([]byte{0x1b, '[', 'M', byte(32 + b), byte(32 + cx), byte(32 + cy)})
+}
+
+func mouseModBits(mods string) int {
+	bits := 0
+	if modifier(mods, "shift") {
+		bits |= 4
+	}
+	if modifier(mods, "alt") {
+		bits |= 8
+	}
+	if modifier(mods, "ctrl") {
+		bits |= 16
+	}
+	return bits
 }
 
 func (s *rexServer) blockEvent(p *pane, a rexArgs, send func(string) error) error {
@@ -476,19 +682,90 @@ func (s *rexServer) blockEvent(p *pane, a rexArgs, send func(string) error) erro
 		if json.Unmarshal(a.Event.Payload, &paste) != nil || len(paste.Text) > 64<<10 {
 			return invalid("paste event")
 		}
-		text := strings.Map(func(r rune) rune {
-			if r == '\n' {
-				return '\r'
-			}
-			if (r < 32 && r != '\t' && r != '\r') || r == 127 {
-				return ' '
-			}
-			return r
-		}, strings.ReplaceAll(paste.Text, "\r\n", "\n"))
-		if text != "" && p.modes().paste {
-			text = "\x1b[200~" + text + "\x1b[201~"
+		return send(sanitizePasteText(paste.Text, p.modes().paste))
+	case "mouse":
+		var m struct {
+			Action string `json:"action"`
+			Button string `json:"button"`
+			X      int    `json:"x"`
+			Y      int    `json:"y"`
+			Mods   string `json:"mods"`
 		}
-		return send(text)
+		if len(a.Event.Payload) != 0 && json.Unmarshal(a.Event.Payload, &m) != nil {
+			return invalid("mouse event")
+		}
+		modes := p.mouseModes()
+		hasX10 := slices.Contains(modes, 9)
+		hasNormal := slices.Contains(modes, 1000)
+		hasButton := slices.Contains(modes, 1002)
+		hasAny := slices.Contains(modes, 1003)
+		if !hasX10 && !hasNormal && !hasButton && !hasAny {
+			return nil
+		}
+		sgr := slices.Contains(modes, 1006)
+		btnCode, hasBtn := 0, true
+		switch m.Button {
+		case "left", "":
+			btnCode = 0
+			if m.Button == "" && (m.Action == "move" || m.Action == "drag") {
+				btnCode, hasBtn = 3, false
+			}
+		case "middle":
+			btnCode = 1
+		case "right":
+			btnCode = 2
+		case "none":
+			btnCode, hasBtn = 3, false
+		default:
+			return nil
+		}
+		switch m.Action {
+		case "press":
+		case "release":
+			if hasX10 && !hasNormal && !hasButton && !hasAny {
+				return nil
+			}
+		case "move", "drag":
+			if !hasAny && (!hasButton || !hasBtn) {
+				return nil
+			}
+			btnCode += 32
+		default:
+			return nil
+		}
+		if !hasX10 || hasNormal || hasButton || hasAny {
+			btnCode |= mouseModBits(m.Mods)
+		}
+		return send(encodeMouseSequence(sgr, btnCode, m.X, m.Y, m.Action == "release"))
+	case "wheel":
+		var w struct {
+			X      int    `json:"x"`
+			Y      int    `json:"y"`
+			DeltaX int    `json:"delta_x"`
+			DeltaY int    `json:"delta_y"`
+			Mods   string `json:"mods"`
+		}
+		if len(a.Event.Payload) != 0 && json.Unmarshal(a.Event.Payload, &w) != nil {
+			return invalid("wheel event")
+		}
+		modes := p.mouseModes()
+		if !slices.Contains(modes, 1000) && !slices.Contains(modes, 1002) && !slices.Contains(modes, 1003) {
+			return nil
+		}
+		sgr := slices.Contains(modes, 1006)
+		var out strings.Builder
+		mods := mouseModBits(w.Mods)
+		if w.DeltaY < 0 {
+			out.WriteString(encodeMouseSequence(sgr, 64|mods, w.X, w.Y, false))
+		} else if w.DeltaY > 0 {
+			out.WriteString(encodeMouseSequence(sgr, 65|mods, w.X, w.Y, false))
+		}
+		if w.DeltaX < 0 {
+			out.WriteString(encodeMouseSequence(sgr, 66|mods, w.X, w.Y, false))
+		} else if w.DeltaX > 0 {
+			out.WriteString(encodeMouseSequence(sgr, 67|mods, w.X, w.Y, false))
+		}
+		return send(out.String())
 	case "focus":
 		var focus struct{ Action string }
 		if json.Unmarshal(a.Event.Payload, &focus) != nil || (focus.Action != "in" && focus.Action != "out") {

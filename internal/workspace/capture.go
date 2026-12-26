@@ -107,5 +107,6 @@ func (p *pane) nativeBlob(id uint32, offset, maxBytes int) (fields, error) {
 	if end == offset && offset < len(blob.data) {
 		return nil, invalid("max_bytes (too small)")
 	}
-	return fields{"content": string(blob.data[offset:end]), "total": len(blob.data), "eof": end == len(blob.data)}, nil
+	chunk := string(blob.data[offset:end])
+	return fields{"id": id, "data": chunk, "content": chunk, "total": len(blob.data), "eof": end == len(blob.data)}, nil
 }

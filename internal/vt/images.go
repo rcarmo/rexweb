@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	kittySnapshotCacheBytes = 48 << 20
-	kittySnapshotMaxBytes   = 64 << 20
+	kittySnapshotCacheBytes  = 48 << 20
+	kittySnapshotMaxBytes    = 64 << 20
+	eagerOffscreenKittyBytes = 256 << 10
 )
 
 type kittyCachedUpload struct {
@@ -171,36 +172,51 @@ type kittyPlacement struct {
 // authoritative VT state as standard Kitty APC sequences so browser resets and
 // handoffs recover inline images whose original uploads aged out of history.
 func (s *State) KittySnapshot() ([]byte, error) {
+	imm, def, err := s.KittySnapshotSplit()
+	if err != nil || len(def) == 0 {
+		return imm, err
+	}
+	combined := make([]byte, 0, len(imm)+len(def))
+	combined = append(combined, imm...)
+	combined = append(combined, def...)
+	return combined, nil
+}
+
+// KittySnapshotSplit separates viewport-visible Kitty uploads and placements
+// (sent before ready so visible images paint immediately) from large off-screen
+// cached image uploads (streamed after ready so megabytes of scrolled-past
+// renders never block initial viewport paint).
+func (s *State) KittySnapshotSplit() ([]byte, []byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return nil, errors.New("VT terminal closed")
+		return nil, nil, errors.New("VT terminal closed")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	graphicsKey, err := s.abi.value("GhosttyTerminalData", "KITTY_GRAPHICS")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	s.put32(s.scratch, 0)
 	if s.result(ctx, "ghostty_terminal_get", uint64(s.terminal), graphicsKey, uint64(s.scratch)) != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	graphics, err := s.read32(s.scratch)
 	if err != nil || graphics == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	const infoType = "GhosttyKittyGraphicsPlacementRenderInfo"
 	infoABI, ok := s.abi.Types[infoType]
 	if !ok || infoABI.Size == 0 {
-		return nil, errors.New("missing Ghostty placement render info ABI")
+		return nil, nil, errors.New("missing Ghostty placement render info ABI")
 	}
 	workSize := 32 + infoABI.Size
 	work, err := s.alloc(ctx, workSize)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer s.free(ctx, work, workSize)
 	iterSlot := work
@@ -209,21 +225,21 @@ func (s *State) KittySnapshot() ([]byte, error) {
 
 	s.put32(iterSlot, 0)
 	if err := s.result(ctx, "ghostty_kitty_graphics_placement_iterator_new", 0, uint64(iterSlot)); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	iter, err := s.read32(iterSlot)
 	if err != nil || iter == 0 {
-		return nil, errors.New("Ghostty did not create placement iterator")
+		return nil, nil, errors.New("Ghostty did not create placement iterator")
 	}
 	defer s.call(ctx, "ghostty_kitty_graphics_placement_iterator_free", uint64(iter))
 
 	iterKey, err := s.abi.value("GhosttyKittyGraphicsData", "PLACEMENT_ITERATOR")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	s.put32(valSlot, iter)
 	if err := s.result(ctx, "ghostty_kitty_graphics_get", uint64(graphics), iterKey, uint64(valSlot)); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	mem := s.module.Memory()
@@ -334,8 +350,9 @@ func (s *State) KittySnapshot() ([]byte, error) {
 
 	var liveIDs []uint32
 	placedIDs := make(map[uint32]bool, len(placements))
+	visibleIDs := make(map[uint32]bool, len(placements))
 	addedIDs := make(map[uint32]bool, len(seenIDs)+len(placements))
-	// Always prioritise images with active placements before offscreen cache IDs.
+	// Always prioritise viewport-visible / virtual placements before off-screen ones.
 	for _, p := range placements {
 		h, ok := seenIDs[p.imageID]
 		if !ok {
@@ -347,7 +364,16 @@ func (s *State) KittySnapshot() ([]byte, error) {
 			seenIDs[p.imageID] = h
 		}
 		placedIDs[p.imageID] = true
-		if !addedIDs[p.imageID] {
+		if p.visible || p.virtual {
+			visibleIDs[p.imageID] = true
+			if !addedIDs[p.imageID] {
+				addedIDs[p.imageID] = true
+				liveIDs = append(liveIDs, p.imageID)
+			}
+		}
+	}
+	for _, p := range placements {
+		if placedIDs[p.imageID] && !addedIDs[p.imageID] {
 			addedIDs[p.imageID] = true
 			liveIDs = append(liveIDs, p.imageID)
 		}
@@ -367,32 +393,32 @@ func (s *State) KittySnapshot() ([]byte, error) {
 		}
 	}
 	if len(liveIDs) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	fmtRGB, err := s.abi.value("GhosttyKittyImageFormat", "RGB")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	fmtRGBA, err := s.abi.value("GhosttyKittyImageFormat", "RGBA")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	fmtGrayAlpha, err := s.abi.value("GhosttyKittyImageFormat", "GRAY_ALPHA")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	fmtGray, err := s.abi.value("GhosttyKittyImageFormat", "GRAY")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	strPtrField, err := s.abi.field("GhosttyString", "ptr")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	strLenField, err := s.abi.field("GhosttyString", "len")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	iget := func(handle, key uint32) (uint32, bool) {
 		s.put32(valSlot, 0)
@@ -404,23 +430,34 @@ func (s *State) KittySnapshot() ([]byte, error) {
 	}
 	wKey, err := s.abi.value("GhosttyKittyGraphicsImageData", "WIDTH")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	hKey, err := s.abi.value("GhosttyKittyGraphicsImageData", "HEIGHT")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	fKey, err := s.abi.value("GhosttyKittyGraphicsImageData", "FORMAT")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	pKey, err := s.abi.value("GhosttyKittyGraphicsImageData", "PIXELS")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	var out bytes.Buffer
+	var out, deferredOut bytes.Buffer
 	out.WriteString("\x1b_Ga=d,d=A,q=2\x1b\\")
+	eagerOffscreenUsed := 0
+	writeUpload := func(id uint32, wire []byte) {
+		if visibleIDs[id] || eagerOffscreenUsed+len(wire) <= eagerOffscreenKittyBytes {
+			if !visibleIDs[id] {
+				eagerOffscreenUsed += len(wire)
+			}
+			out.Write(wire)
+		} else {
+			deferredOut.Write(wire)
+		}
+	}
 
 	uploaded := make(map[uint32]bool, len(liveIDs))
 	var zbuf, wireBuf bytes.Buffer
@@ -450,10 +487,10 @@ func (s *State) KittySnapshot() ([]byte, error) {
 		}
 		crc := crc32.ChecksumIEEE(raw)
 		if cached, ok := s.kittyCache[id]; ok && cached.width == width && cached.height == height && cached.format == format && cached.pixLen == pixLen && cached.crc == crc {
-			if !placedIDs[id] && out.Len()+len(cached.wire) > kittySnapshotMaxBytes {
+			if !visibleIDs[id] && out.Len()+deferredOut.Len()+len(cached.wire) > kittySnapshotMaxBytes {
 				continue
 			}
-			out.Write(cached.wire)
+			writeUpload(id, cached.wire)
 			uploaded[id] = true
 			continue
 		}
@@ -534,7 +571,7 @@ func (s *State) KittySnapshot() ([]byte, error) {
 			}
 		}
 		wire := wireBuf.Bytes()
-		if !placedIDs[id] && out.Len()+len(wire) > kittySnapshotMaxBytes {
+		if !visibleIDs[id] && out.Len()+deferredOut.Len()+len(wire) > kittySnapshotMaxBytes {
 			continue
 		}
 		if len(wire) <= kittySnapshotCacheBytes {
@@ -548,7 +585,7 @@ func (s *State) KittySnapshot() ([]byte, error) {
 				for cid := range s.kittyCache {
 					victim = cid
 					hasVictim = true
-					if !placedIDs[cid] {
+					if !visibleIDs[cid] {
 						break
 					}
 				}
@@ -569,11 +606,11 @@ func (s *State) KittySnapshot() ([]byte, error) {
 				s.kittyCacheBytes += len(copied)
 			}
 		}
-		out.Write(wire)
+		writeUpload(id, wire)
 		uploaded[id] = true
 	}
 	if len(uploaded) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	hasDirect := false
@@ -704,5 +741,5 @@ func (s *State) KittySnapshot() ([]byte, error) {
 		fmt.Fprintf(&out, "\x1b[%d;%dH", uint32(curY)+1, uint32(curX)+1)
 	}
 
-	return out.Bytes(), nil
+	return out.Bytes(), deferredOut.Bytes(), nil
 }

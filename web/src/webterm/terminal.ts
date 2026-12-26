@@ -64,6 +64,7 @@ const MODIFIER_ONLY_KEYS = new Set([
 
 /** Shared Ghostty WASM load, including concurrent pane mounts. */
 let sharedGhostty: Promise<Ghostty> | null = null;
+let sharedFontWarmup: Promise<unknown> | null = null;
 
 /** Load or reuse the shared Ghostty WASM instance */
 async function getSharedGhostty(): Promise<Ghostty> {
@@ -270,17 +271,19 @@ class WebTerminal {
     const themeToUse = config.theme ?? TERMINAL_THEMES[DEFAULT_DARK_THEME];
     const fontFamily = config.fontFamily?.trim() || DEFAULT_FONT_FAMILY;
     const fontSize = config.fontSize ?? 16;
-    const fontWarmup =
-      "fonts" in document
-        ? Promise.race([
-            document.fonts
-              .load(`${fontSize}px ${fontFamily}`)
-              .then(() => document.fonts.ready)
-              .catch(() => undefined),
-            new Promise((resolve) => setTimeout(resolve, 300)),
-          ])
-        : Promise.resolve();
-    const [ghostty] = await Promise.all([getSharedGhostty(), fontWarmup]);
+    if (!sharedFontWarmup) {
+      sharedFontWarmup =
+        "fonts" in document
+          ? Promise.race([
+              document.fonts
+                .load(`${fontSize}px ${fontFamily}`)
+                .then(() => document.fonts.ready)
+                .catch(() => undefined),
+              new Promise((resolve) => setTimeout(resolve, 300)),
+            ])
+          : Promise.resolve();
+    }
+    const [ghostty] = await Promise.all([getSharedGhostty(), sharedFontWarmup]);
 
     const defaultScrollback = isMobileDevice() ? 200 : 1000;
     const options: ITerminalOptions = {
@@ -372,7 +375,9 @@ class WebTerminal {
       this.searchListener?.(result),
     );
     this.terminal.onWriteError(() => this.failStream());
-    this.terminal.onWriteParsed(() => this.positionInput());
+    this.terminal.onWriteParsed(() => {
+      if (!this.replaying) this.positionInput();
+    });
     this.terminal.onScroll(() => this.positionInput());
     this.terminal.onSelectionChange(() => {
       const text = this.terminal.getSelection();
@@ -741,14 +746,45 @@ class WebTerminal {
     if (this.parked === parked || this.disposed) return;
     this.parked = parked;
     if (parked) {
+      this.flushStdin();
+      this.ready = false;
+      this.liveStream = false;
+      this.replaying = false;
+      this.connectPending = false;
+      this.takingOver = false;
+      this.streamEpoch++;
+      this.resetOsc52();
+      this.messageQueue.length = 0;
+      this.cancelReconnect();
+      this.clearReadyDeadline();
+      this.stopHeartbeatWatchdog();
+      const socket = this.socket;
+      this.socket = null;
+      socket?.close();
+      this.element.classList.remove(
+        "-connected",
+        "-disconnected",
+        "-replaying",
+      );
       this.terminal.suspend();
     } else {
-      this.restorePresentation();
+      this.updateViewerAction();
+      if (this.exited) {
+        this.repaintCanvasSurface();
+      } else {
+        this.connect();
+      }
     }
   }
 
   private repaintCanvasSurface(): void {
-    if (this.disposed || document.hidden || this.parked || this.replaying)
+    if (
+      this.disposed ||
+      document.hidden ||
+      this.parked ||
+      this.replaying ||
+      (!this.ready && !this.exited)
+    )
       return;
     this.fit();
     const termAny = this.terminal as unknown as {
@@ -965,6 +1001,7 @@ class WebTerminal {
     }
     this.fit();
     this.element.classList.remove("-replaying");
+    this.positionInput();
   }
 
   /** Setup resize observer for container */
@@ -992,6 +1029,7 @@ class WebTerminal {
     return (
       this.workspaceAvailable &&
       !document.hidden &&
+      !this.parked &&
       !this.disposed &&
       !this.exited &&
       !this.viewerMoved &&
@@ -1300,8 +1338,7 @@ class WebTerminal {
           this.sendTheme();
           this.sendSize();
           if (!document.hidden && !this.parked) {
-            this.terminal.resume();
-            this.terminal.refresh();
+            this.repaintCanvasSurface();
           }
           if (this.autofocus && !this.parked) this.focus();
         });
