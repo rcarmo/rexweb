@@ -103,6 +103,13 @@ panes in one session, including across tabs. They keep the shells and output.
 ## Search and input
 
 Use **Ctrl+F / ⌘F** to search the focused pane, including its loaded history.
+
+Use **Ctrl++ / ⌘+** and **Ctrl+- / ⌘-** to zoom the text size of the
+focused terminal pane only (8–32 px, 14 px by default); **Ctrl+0 / ⌘0**
+resets it. The pane refits its grid, other panes and the workspace chrome
+keep their size, and the choice is remembered per pane in the browser. The
+same actions are in the command palette as **Increase/Decrease/Reset Text
+Size**.
 Press Enter for an older match, Shift+Enter for a newer one, and Escape to close.
 Search supports case-sensitive, whole-word and regular expression modes. It
 caps queries at 1,024 characters and shows `+` when a count is partial. See

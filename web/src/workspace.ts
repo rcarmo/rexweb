@@ -15,6 +15,13 @@ import {
   type WorkspaceTheme,
 } from "./themes";
 import { WebTerminal } from "./webterm/terminal";
+import {
+  DEFAULT_TEXT_SIZE,
+  nextTextSize,
+  parseStoredTextSize,
+  textZoomAction,
+  type TextZoomAction,
+} from "./text-zoom";
 import type { ViewerBlockBridge } from "./pierre-viewers";
 import { WebViewer } from "./viewer-pane";
 import { bindWorkspaceViewport } from "./viewport";
@@ -613,6 +620,41 @@ function focusTerminal() {
     if (activePane?.viewer) activePane.viewer.focus();
     else activePane?.terminal?.focus();
   }
+}
+
+// Per-pane text size is browser presentation state (the service owns layout
+// and PTYs), persisted per block like bell acknowledgements so a pane keeps
+// its size across reloads and tab switches without affecting other panes.
+const textZoomKeyPrefix = `rexweb:text-zoom:${new URL(document.baseURI).pathname}:`;
+const textSizes = new Map<string, number>();
+
+function textSizeFor(blockId: string): number {
+  const known = textSizes.get(blockId);
+  if (known !== undefined) return known;
+  let stored: number | undefined;
+  try {
+    stored = parseStoredTextSize(
+      localStorage.getItem(textZoomKeyPrefix + blockId),
+    );
+  } catch {
+    stored = undefined;
+  }
+  const size = stored ?? DEFAULT_TEXT_SIZE;
+  textSizes.set(blockId, size);
+  return size;
+}
+
+function applyTextZoom(blockId: string, action: TextZoomAction): void {
+  const size = nextTextSize(textSizeFor(blockId), action);
+  textSizes.set(blockId, size);
+  try {
+    if (size === DEFAULT_TEXT_SIZE)
+      localStorage.removeItem(textZoomKeyPrefix + blockId);
+    else localStorage.setItem(textZoomKeyPrefix + blockId, String(size));
+  } catch {
+    // Storage may be unavailable; the in-memory size still applies.
+  }
+  panes.get(blockId)?.terminal?.setFontSize(size);
 }
 
 class WorkspaceHTTPError extends Error {
@@ -1301,7 +1343,7 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
       const ownerSession = sessionId;
       void WebTerminal.create(terminal, url.href, {
         autofocus: false,
-        fontSize: 14,
+        fontSize: textSizeFor(id),
         renderer: rendererChoice,
         bidi: bidiEnabled,
         theme: terminalTheme(),
@@ -2108,6 +2150,43 @@ function renderChooser() {
               hint: "⇧⌘↵",
               keys: "Shift+Meta+Enter",
             },
+            ...(panes.get(activeWindow.focused_block_id)?.kind === "terminal"
+              ? [
+                  {
+                    label: "Increase Text Size",
+                    glyph: "terminal",
+                    hint: "Ctrl++ / ⌘+",
+                    keys: "Control+Equal Meta+Equal",
+                    run: () => {
+                      chooser.close();
+                      applyTextZoom(activeWindow!.focused_block_id, "increase");
+                      focusTerminal();
+                    },
+                  },
+                  {
+                    label: "Decrease Text Size",
+                    glyph: "terminal",
+                    hint: "Ctrl+- / ⌘-",
+                    keys: "Control+Minus Meta+Minus",
+                    run: () => {
+                      chooser.close();
+                      applyTextZoom(activeWindow!.focused_block_id, "decrease");
+                      focusTerminal();
+                    },
+                  },
+                  {
+                    label: "Reset Text Size",
+                    glyph: "terminal",
+                    hint: "Ctrl+0 / ⌘0",
+                    keys: "Control+Digit0 Meta+Digit0",
+                    run: () => {
+                      chooser.close();
+                      applyTextZoom(activeWindow!.focused_block_id, "reset");
+                      focusTerminal();
+                    },
+                  },
+                ]
+              : []),
             {
               label: "Move Pane to Tab…",
               glyph: "move-tab",
@@ -2446,6 +2525,24 @@ document.addEventListener(
         if (!event.repeat) swapDirection(direction);
         return;
       }
+    }
+    // Per-pane text zoom. Capture phase + preventDefault keeps the browser
+    // from zooming the whole UI; only the focused terminal pane changes.
+    // Dialogs and search keep their own keys (and browser zoom) untouched.
+    const zoomAction = textZoomAction(event);
+    if (
+      zoomAction &&
+      workspaceReady &&
+      !chooser.open &&
+      !actionDialog.open &&
+      searchBar.hidden &&
+      activeWindow?.focused_block_id &&
+      panes.get(activeWindow.focused_block_id)?.kind === "terminal"
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      applyTextZoom(activeWindow.focused_block_id, zoomAction);
+      return;
     }
     if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
     const key = event.key.toLowerCase();
