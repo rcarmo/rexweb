@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   chromium,
+  devices,
   webkit,
   type Browser,
   type BrowserType,
@@ -240,8 +241,117 @@ export async function checkWebAuth(engine: BrowserType = chromium) {
     );
     await reconnect.click();
     await terminal.waitFor({ timeout: 10000 });
+
+    // iPadOS Safari regression: rotated/stale session cookie + UIKit software
+    // keyboard shrinking visualViewport on touchend must still complete Take over here
+    // on a single tap without waiting for the next workspace poll.
+    const ipadProfile =
+      engine.name() === "webkit"
+        ? devices["iPad Pro 11"]
+        : {
+            viewport: { width: 834, height: 1194 },
+            hasTouch: true,
+            isMobile: true,
+          };
+    const ipadContext = await browser.newContext({
+      ...ipadProfile,
+      ignoreHTTPSErrors: true,
+      httpCredentials: { username: "rexweb", password },
+    });
+    try {
+      const ipadPage = await ipadContext.newPage();
+      await ipadPage.addInitScript(() => {
+        let inUserGesture = false;
+        window.addEventListener(
+          "touchend",
+          () => {
+            inUserGesture = true;
+            setTimeout(() => {
+              inUserGesture = false;
+            }, 0);
+          },
+          true,
+        );
+        const origFocus = HTMLTextAreaElement.prototype.focus;
+        HTMLTextAreaElement.prototype.focus = function (...args) {
+          origFocus.apply(this, args);
+          if (
+            inUserGesture &&
+            this.hasAttribute("data-mobile-keyboard-input") &&
+            window.visualViewport
+          ) {
+            Object.defineProperty(window.visualViewport, "height", {
+              configurable: true,
+              get: () => 500,
+            });
+            window.visualViewport.dispatchEvent(new Event("resize"));
+          }
+        };
+      });
+      assert((await ipadPage.goto(paneURL))?.ok());
+      const ipadTakeOver = ipadPage.getByRole("button", {
+        name: "Take over here",
+        exact: true,
+      });
+      await ipadTakeOver.waitFor({ timeout: 10000 });
+      await ipadContext.addCookies([
+        {
+          name: "__Secure-rexweb-session",
+          value: "stale-rotated-cookie",
+          url,
+          httpOnly: true,
+          secure: true,
+          sameSite: "Lax",
+        },
+      ]);
+      const box = await ipadTakeOver.boundingBox();
+      assert(box, "missing iPad Take over here bounding box");
+      await ipadPage.evaluate(
+        async ({ x, y }) => {
+          const btn = document.querySelector(".terminal-resume")!;
+          const touchObj = {
+            clientX: x,
+            clientY: y,
+            identifier: 1,
+            target: btn,
+          };
+          const startEv = new Event("touchstart", {
+            bubbles: true,
+            cancelable: true,
+          });
+          Object.defineProperty(startEv, "touches", { value: [touchObj] });
+          btn.dispatchEvent(startEv);
+          const endEv = new Event("touchend", {
+            bubbles: true,
+            cancelable: true,
+          });
+          Object.defineProperty(endEv, "changedTouches", {
+            value: [touchObj],
+          });
+          const notCancelled = btn.dispatchEvent(endEv);
+          await new Promise((r) =>
+            requestAnimationFrame(() => requestAnimationFrame(r)),
+          );
+          if (notCancelled) {
+            const hit = document.elementFromPoint(x, y);
+            if (hit) (hit as HTMLElement).click?.();
+          }
+        },
+        { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+      );
+      await ipadPage
+        .locator(".webterm-terminal.-connected")
+        .waitFor({ timeout: 10000 });
+      await terminal.waitFor({ state: "hidden" });
+    } finally {
+      await ipadContext.close();
+    }
+    await reconnect.waitFor({ timeout: 10000 });
+    await reconnect.click();
+    await terminal.waitFor({ timeout: 10000 });
+
     console.log(
-      `${engine.name()}: authenticated separate browser profile took over explicitly, retained shell and replay, and did not auto-claim back.`,
+      `${engine.name()}: authenticated separate browser profile (including iPad touch + rotated-cookie handoff) took over explicitly, retained shell and replay, and did not auto-claim back.`,
     );
   } finally {
     await browser?.close();

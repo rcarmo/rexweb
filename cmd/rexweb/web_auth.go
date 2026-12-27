@@ -70,9 +70,12 @@ func (a *webAuth) authorize(w http.ResponseWriter, r *http.Request, basePath str
 		return false
 	}
 
-	// Only bootstrap the browser on its HTTPS entry page. API clients can keep
-	// using Basic credentials without receiving or storing a session cookie.
-	if secure && r.Method == http.MethodGet && (r.URL.Path == basePath || r.URL.Path == basePath+"index.html") {
+	// Bootstrap the browser on its HTTPS entry page, or refresh an expired/rotated
+	// cookie when an open browser workspace tab re-authenticates via Basic auth
+	// (WebKit omits Basic credentials on wss:// terminal upgrades). API clients
+	// keep using Basic credentials without receiving or storing a session cookie.
+	browserAPI := r.Header.Get("X-Rexweb-Browser") == "1"
+	if secure && ((r.Method == http.MethodGet && (r.URL.Path == basePath || r.URL.Path == basePath+"index.html")) || browserAPI) {
 		expires := now.Add(webSessionTTL)
 		http.SetCookie(w, &http.Cookie{
 			Name:     webSessionCookie,

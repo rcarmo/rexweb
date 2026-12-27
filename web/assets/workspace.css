@@ -631,7 +631,7 @@ body.pane-dragging .viewer-frame {
 }
 .terminal-resume {
   position: absolute;
-  z-index: 4;
+  z-index: 6;
   bottom: 12px;
   left: 50%;
   transform: translateX(-50%);
@@ -643,10 +643,17 @@ body.pane-dragging .viewer-frame {
   color: var(--text);
   background: var(--raised);
   box-shadow: 0 6px 20px color-mix(in srgb, #000000 18%, transparent);
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
-.terminal-resume:not(:disabled):hover {
-  border-color: var(--accent);
-  background: var(--primary-hover-bg);
+@media (hover: hover) {
+  .terminal-resume:not(:disabled):hover {
+    border-color: var(--accent);
+    background: var(--primary-hover-bg);
+  }
 }
 .terminal-resume[hidden] {
   display: none;

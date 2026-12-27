@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.4 — 2026-12-27
+
+- Fix **Take over here** / **Reconnect here** on iPadOS Safari: ignore overlay `<button>` taps in the shared mobile-keyboard `touchend` listener so focusing the hidden `<textarea>` does not open the software keyboard and shift `.terminal-resume` out from under the synthetic click, activate `.terminal-resume` directly on `touchend` as well as `click` (superseding any in-flight background retry and seeding `browser_viewer` immediately at pane mount), and refresh rotated or expired `__Secure-rexweb-session` cookies when browser workspace requests authenticate via Basic credentials (`X-Rexweb-Browser: 1`) so WebKit `wss://` handshakes recover without requiring a full page reload.
+
 ## 0.7.3 — 2026-12-26
 
 - Add per-terminal-pane text zoom: **Ctrl++ / ⌘+** and **Ctrl+- / ⌘-** step the focused pane's font size (8–32 px, 14 px default), **Ctrl+0 / ⌘0** resets it, with matching command-palette actions. Only the focused pane refits; sizes persist per pane in the browser.

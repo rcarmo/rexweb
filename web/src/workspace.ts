@@ -683,10 +683,13 @@ async function api<T>(
     );
   });
   const request = fetch(endpoint(path), {
+    headers: {
+      "X-Rexweb-Browser": "1",
+      ...(body && { "Content-Type": "application/json" }),
+    },
     ...(body && {
       method: "POST",
       redirect: "error" as const,
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
     signal: controller.signal,
@@ -1353,6 +1356,13 @@ function mountPane(block: Block, rect: Rect, keep: Set<string>) {
         .then((instance) => {
           if (panes.get(id) === mounted) {
             mounted.terminal = instance;
+            const meta = view?.terminal_metadata?.[id];
+            if (meta) {
+              instance.setViewerBusy(
+                meta.viewer_busy === true,
+                meta.browser_viewer === true,
+              );
+            }
             instance.setWorkspaceAvailable(workspaceReady);
             const active = activeWindow?.focused_block_id === id;
             instance.setCursorBlink(active);

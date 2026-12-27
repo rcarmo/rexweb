@@ -217,6 +217,7 @@ class WebTerminal {
   private browserViewer = false;
   private viewerMoved = false;
   private takingOver = false;
+  private retriedTakeoverAuth = false;
   private ready = false;
   private replaying = false;
   private parked = false;
@@ -1069,9 +1070,45 @@ class WebTerminal {
     this.readyTimer = window.setTimeout(() => {
       if (this.socket === socket && !this.ready) this.dropSocket(socket);
     }, 25000);
-    socket.addEventListener("close", (event) =>
-      this.dropSocket(socket, event.code === 4001),
-    );
+    socket.addEventListener("close", (event) => {
+      const handshakeRejected = takeover && !this.ready && event.code === 1006;
+      this.dropSocket(socket, event.code === 4001);
+      if (
+        handshakeRejected &&
+        !this.retriedTakeoverAuth &&
+        window.location.protocol === "https:"
+      ) {
+        this.retriedTakeoverAuth = true;
+        const refreshUrl = new URL(this.wsUrl, window.location.href);
+        refreshUrl.protocol = "https:";
+        refreshUrl.pathname = refreshUrl.pathname.replace(
+          /\/api\/terminal$/,
+          "/api/sessions",
+        );
+        refreshUrl.search = "";
+        void fetch(refreshUrl.href, {
+          headers: { "X-Rexweb-Browser": "1" },
+          credentials: "same-origin",
+        })
+          .then((resp) => {
+            if (
+              resp.ok &&
+              !this.disposed &&
+              !this.ready &&
+              !this.takingOver &&
+              this.canConnect()
+            ) {
+              if (this.connectPending) {
+                this.streamEpoch++;
+                this.connectPending = false;
+              }
+              if (this.socket) this.dropSocket(this.socket);
+              this.connect(true);
+            }
+          })
+          .catch(() => undefined);
+      }
+    });
     socket.addEventListener("message", (event) => {
       if (this.socket !== socket || gen !== this.socketGeneration) return;
       this.handleMessage(event.data, gen);
@@ -1165,21 +1202,55 @@ class WebTerminal {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "terminal-resume";
-      // Register directly: the button is frequently remounted and has the
-      // same lifetime as its listener, not the terminal's listener registry.
-      button.addEventListener("click", () => {
+      let touchStart: { x: number; y: number } | undefined;
+      const activate = () => {
         if (!this.workspaceAvailable || this.ready || this.takingOver) return;
+        this.retriedTakeoverAuth = false;
         if (!this.viewer?.active) {
           this.viewerMoved = false;
           this.viewer?.resume();
         } else {
-          if (this.connectPending) return;
-          const takeover = this.browserViewer;
+          if (this.connectPending) {
+            this.streamEpoch++;
+            this.connectPending = false;
+          }
+          const takeover = this.browserViewer || this.viewerMoved;
           if (this.socket) this.dropSocket(this.socket);
           this.viewerMoved = false;
           this.connect(takeover);
         }
         this.focus();
+      };
+      // Stop pointer/touch bubbling so parent terminal/mobile-keyboard listeners
+      // do not pop open the iPadOS software keyboard and shift layout mid-tap.
+      button.addEventListener("pointerdown", (e) => e.stopPropagation());
+      button.addEventListener(
+        "touchstart",
+        (e) => {
+          e.stopPropagation();
+          const t = e.touches[0];
+          touchStart = t ? { x: t.clientX, y: t.clientY } : undefined;
+        },
+        { passive: true },
+      );
+      button.addEventListener("touchend", (e) => {
+        e.stopPropagation();
+        const t = e.changedTouches[0];
+        if (
+          touchStart &&
+          t &&
+          Math.hypot(t.clientX - touchStart.x, t.clientY - touchStart.y) > 24
+        ) {
+          touchStart = undefined;
+          return;
+        }
+        touchStart = undefined;
+        e.preventDefault();
+        activate();
+      });
+      button.addEventListener("click", (e) => {
+        e.stopPropagation();
+        activate();
       });
       this.element.append(button);
       this.resumeButton = button;

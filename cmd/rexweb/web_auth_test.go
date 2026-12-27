@@ -77,6 +77,16 @@ func TestHTTPSWebSessionBoundaries(t *testing.T) {
 	if w := request("/terminal/api/sessions", "terminal.example", "", nil, true); w.Code != 200 || len(w.Result().Cookies()) != 0 {
 		t.Fatal("Basic API clients should still authenticate without a cookie")
 	}
+	stale := &http.Cookie{Name: webSessionCookie, Value: "stale-rotated-token"}
+	rRefresh := httptest.NewRequest(http.MethodGet, "http://terminal.example/terminal/api/sessions", nil)
+	rRefresh.Header.Set("X-Rexweb-Browser", "1")
+	rRefresh.AddCookie(stale)
+	rRefresh.SetBasicAuth("rexweb", "synthetic-test-password")
+	wRefresh := httptest.NewRecorder()
+	h.ServeHTTP(wRefresh, rRefresh)
+	if wRefresh.Code != 200 || len(wRefresh.Result().Cookies()) != 1 || wRefresh.Result().Cookies()[0].Value == stale.Value {
+		t.Fatalf("browser API poll with stale cookie did not mint a fresh session cookie: code=%d cookies=%v", wRefresh.Code, wRefresh.Result().Cookies())
+	}
 	for _, tc := range []struct {
 		path, host, origin string
 		status             int

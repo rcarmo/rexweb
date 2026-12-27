@@ -262,8 +262,15 @@ class MobileKeyboard {
       this.position();
       this.focusMobileInput();
     };
-    target.element.addEventListener("touchend", focus, { passive: true });
-    target.element.addEventListener("click", focus);
+    const onSurfaceTouchOrClick = (event: Event) => {
+      const hit = event.target as Element | null;
+      if (hit?.closest?.("button, a, input, select, textarea, label")) return;
+      focus();
+    };
+    target.element.addEventListener("touchend", onSurfaceTouchOrClick, {
+      passive: true,
+    });
+    target.element.addEventListener("click", onSurfaceTouchOrClick);
     return {
       focus,
       updatePosition: () => {
@@ -278,8 +285,8 @@ class MobileKeyboard {
       },
       dispose: () => {
         if (!this.targets.delete(target)) return;
-        target.element.removeEventListener("touchend", focus);
-        target.element.removeEventListener("click", focus);
+        target.element.removeEventListener("touchend", onSurfaceTouchOrClick);
+        target.element.removeEventListener("click", onSurfaceTouchOrClick);
         if (this.active === target) {
           this.active = this.targets.values().next().value;
           this.deactivateModifiers();
