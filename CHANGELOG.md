@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.5 — 2026-12-27
+
+- Align pane-header action buttons across desktop and coarse-pointer (touch) devices: add `align-items: center` on `.pane-actions` and `.toolbar-actions`, `display: block` on `.icon`, symmetric vertical padding on `.pane-header`, and uniform `28×28 px` touch targets across all `.pane-actions` controls under `@media (pointer: coarse)` so `.pane-zoom` no longer overflows the `34 px` header row relative to its sibling buttons.
+
 ## 0.7.4 — 2026-12-27
 
 - Fix **Take over here** / **Reconnect here** on iPadOS Safari: ignore overlay `<button>` taps in the shared mobile-keyboard `touchend` listener so focusing the hidden `<textarea>` does not open the software keyboard and shift `.terminal-resume` out from under the synthetic click, activate `.terminal-resume` directly on `touchend` as well as `click` (superseding any in-flight background retry and seeding `browser_viewer` immediately at pane mount), and refresh rotated or expired `__Secure-rexweb-session` cookies when browser workspace requests authenticate via Basic credentials (`X-Rexweb-Browser: 1`) so WebKit `wss://` handshakes recover without requiring a full page reload.

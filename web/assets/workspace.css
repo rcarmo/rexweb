@@ -189,6 +189,7 @@ button:disabled:hover {
   overflow: hidden;
 }
 .icon {
+  display: block;
   width: 19px;
   height: 19px;
   fill: none;
@@ -302,6 +303,7 @@ button:disabled:hover {
 }
 .toolbar-actions {
   display: flex;
+  align-items: center;
   gap: 5px;
   margin-left: auto;
 }
@@ -353,7 +355,7 @@ button:disabled:hover {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 3px 8px 2px 12px;
+  padding: 2px 8px 2px 12px;
   min-width: 0;
   border-bottom: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
   background: color-mix(in srgb, var(--chrome) 45%, var(--surface));
@@ -392,6 +394,7 @@ button:disabled:hover {
 }
 .pane-actions {
   display: flex;
+  align-items: center;
   gap: 2px;
   flex-shrink: 0;
 }
@@ -428,9 +431,12 @@ button:disabled:hover {
   color: var(--danger);
 }
 @media (pointer: coarse) {
-  .pane-actions .pane-zoom {
-    width: 34px;
-    height: 34px;
+  .pane-actions .icon-button {
+    width: 28px;
+    height: 28px;
+  }
+  .pane-actions .viewer-fit-button {
+    height: 28px;
   }
 }
 .pane:hover .pane-actions .icon-button,
